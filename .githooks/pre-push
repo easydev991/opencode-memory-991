@@ -1,0 +1,8 @@
+#!/bin/sh
+# Полная проверка: biome + tsc + тесты (~10 c). Быстрый staged-гейт — в pre-commit,
+# здесь сьют гоняется один раз перед отправкой.
+. "$(dirname "$0")/lib/require-bun.sh"
+if ! bun run check; then
+  echo "Ошибка: bun run check не прошёл (biome/typecheck/тесты) — детали выше." >&2
+  exit 1
+fi

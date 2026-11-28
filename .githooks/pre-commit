@@ -1,0 +1,12 @@
+#!/bin/sh
+# Быстрый гейт: biome по staged-файлам + typecheck по проекту (~2 c).
+# Полный check с тестами (~10 c) — в pre-push, чтобы сьют не гонялся дважды.
+. "$(dirname "$0")/lib/require-bun.sh"
+if ! bunx biome check --staged --no-errors-on-unmatched; then
+  echo "Ошибка: biome нашёл проблемы в застейдженных файлах (автофикс: bun run lint:fix)." >&2
+  exit 1
+fi
+if ! bun run typecheck; then
+  echo "Ошибка: tsc --noEmit нашёл ошибки типов — исправь и закоммить снова." >&2
+  exit 1
+fi
