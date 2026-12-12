@@ -160,7 +160,8 @@ function entryLine(
   return `- [${name}](${fileName}) — ${hook}${staleSuffix(type, now, mtimeMs)}`;
 }
 
-function staleSuffix(type: MemoryType | undefined, now: number, mtimeMs: number): string {
+/** Пометка «[N d old, verify]» для протухших записей; единая с fix (src/health.ts) в формате строк индекса. */
+export function staleSuffix(type: MemoryType | undefined, now: number, mtimeMs: number): string {
   const thresholdDays = type === undefined ? undefined : STALE_THRESHOLD_DAYS[type];
   if (thresholdDays === undefined) return "";
   const ageDays = Math.floor((now - mtimeMs) / DAY_MS);
