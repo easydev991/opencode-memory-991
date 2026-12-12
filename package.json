@@ -31,7 +31,8 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "check": "biome check . && tsc --noEmit && bun test",
-    "prepublishOnly": "bun run check"
+    "prepublishOnly": "bun run check",
+    "release:npm": "npm publish"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.4",
