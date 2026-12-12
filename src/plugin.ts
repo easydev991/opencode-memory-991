@@ -8,6 +8,7 @@
 import type { Dirent } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Registration } from "@opencode/plugin/promise/registration";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { Result } from "@opencode/plugin/promise/tool";
@@ -71,11 +72,30 @@ export interface ToolDomain {
   transform(apply: (editor: ToolEditor) => void): Promise<Registration> | Registration;
 }
 
+/** Навык для inline-регистрации: content — тело SKILL.md, файл на диске хосту не нужен. */
+export interface MemorySkill {
+  id: string;
+  name: string;
+  description: string;
+  path: string;
+  content: string;
+}
+
+export interface SkillEditor {
+  add(skill: MemorySkill): void;
+}
+
+export interface SkillDomain {
+  transform(apply: (editor: SkillEditor) => void): Promise<Registration> | Registration;
+}
+
 export interface PluginContext {
   location: { project: { canonical: string } };
   tool: ToolDomain;
   session: SessionDomain;
   event: EventDomain;
+  /** Опционально: старые версии хоста без skill-домена — деградация без сбоя. */
+  skill?: SkillDomain;
 }
 
 /**
@@ -786,6 +806,59 @@ interface GuardedInstance {
 /** Ключ guard'а двойной регистрации: hot-reload перезаписывает слот, диспозя прежний инстанс. */
 const INSTANCE_GUARD = Symbol.for("opencode-memory-991.instance");
 
+/** Ресурс навыка относительно модуля (src/plugin.ts), не CWD: exports «./server» → этот файл, skills/ публикуется пакетом. */
+const MEMORY_HEALTH_SKILL_RESOURCE = "../skills/check-memory-health/SKILL.md";
+
+/**
+ * Регистрация навыка check-memory-health через skill-домен (design Decision 1): тело
+ * SKILL.md читается из ресурса пакета при setup и передаётся inline. Экспорт с параметром
+ * пути — шов контракт-тестов (нечитаемый ресурс). Деградация — undefined без throw
+ * с записью в лог: отсутствие домена (guard) или нечитаемый/некорректный ресурс
+ * setup не прерывают (Decision 3).
+ */
+export async function registerMemorySkill(
+  context: PluginContext,
+  resourcePath: string,
+): Promise<Registration | undefined> {
+  if (typeof context.skill?.transform !== "function") {
+    logMemory("skill: skill-домен недоступен — навык check-memory-health пропущен");
+    return undefined;
+  }
+  let skill: MemorySkill;
+  try {
+    const source = await readFile(new URL(resourcePath, import.meta.url), "utf8");
+    const parsed = parseFrontmatter(source);
+    if (parsed.name === undefined || parsed.description === undefined) {
+      throw new Error("в frontmatter ресурса нет name или description");
+    }
+    // Абсолютный путь CLI-скрипта вместо относительного «skills/...» из ресурса: inline-контент
+    // агент исполняет в каталоге проекта пользователя, где путь плагина из кэша пакетов
+    // не резолвится (SKILL.md «Запуск»). Путь выводится из того же ресурса — шов
+    // контракт-теста (нечитаемый ресурс) сохраняется.
+    const scriptPath = fileURLToPath(
+      new URL(resourcePath.replace(/SKILL\.md$/, "scripts/memory-health.ts"), import.meta.url),
+    );
+    skill = {
+      id: parsed.name,
+      name: parsed.name,
+      description: parsed.description,
+      // Абсолютный путь ресурса: хост для дискового навыка сканирует каталог этого пути и называет
+      // его агенту базовым — относительный резолвился бы от cwd процесса хоста.
+      path: fileURLToPath(new URL(resourcePath, import.meta.url)),
+      content: parsed.body.replaceAll(
+        "skills/check-memory-health/scripts/memory-health.ts",
+        scriptPath,
+      ),
+    };
+  } catch (error) {
+    logMemory(`skill: ресурс навыка нечитаем (${resourcePath}) — пропуск: ${errorText(error)}`);
+    return undefined;
+  }
+  return context.skill.transform((editor) => {
+    editor.add(skill);
+  });
+}
+
 async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<void>> {
   const memoryDir = resolveProjectMemoryDir(context.location.project.canonical);
   const registrations: Registration[] = [];
@@ -868,6 +941,18 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
     stopped = true;
     await Promise.allSettled(registrations.splice(0).map((registration) => registration.dispose()));
     throw error;
+  }
+
+  // Навык — отдельный try/catch после основных регистраций: ошибка навыка не попадает
+  // в rollback-ветку инструментов и setup не прерывает (Decision 3: деградация — пропуск).
+  try {
+    const skillRegistration = await registerMemorySkill(context, MEMORY_HEALTH_SKILL_RESOURCE);
+    if (skillRegistration !== undefined) {
+      registrations.push(skillRegistration);
+      logMemory("skill: навык check-memory-health зарегистрирован");
+    }
+  } catch (error) {
+    logMemory(`skill: ошибка регистрации навыка — пропуск: ${errorText(error)}`);
   }
 
   logMemory(`setup: dir=${memoryDir}, tools=memory_save+memory_list, инстанс зарегистрирован`);

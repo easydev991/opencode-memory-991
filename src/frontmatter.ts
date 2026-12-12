@@ -91,7 +91,7 @@ export function isMemoryType(value: string): value is MemoryType {
 }
 
 /** Значение скаляра: обрезка пробелов, снятие одной пары обрамляющих кавычек. */
-function scalarValue(raw: string): string {
+export function scalarValue(raw: string): string {
   const value = raw.trim();
   if (value.length >= 2) {
     const first = value[0];
