@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -129,38 +130,48 @@ async function readPluginLog(): Promise<string> {
   return Bun.file(join(resolveMemoryRoot(), "plugin.log")).text();
 }
 
-describe("plugin: контракт навыка check-memory-health", () => {
-  test("setup регистрирует навык с id/name/content из ресурса SKILL.md, cleanup диспозит", async () => {
+// Список навыков плагина: ресурс SKILL.md и относительный путь CLI-скрипта, который
+// в inline-контенте заменяется на абсолютный. У обоих навыков скрипт один и тот же.
+const SKILL_TEST_CASES = [
+  {
+    resource: "../skills/check-memory-health/SKILL.md",
+    scriptRel: "skills/check-memory-health/scripts/memory-health.ts",
+  },
+  {
+    resource: "../skills/memory-inventory/SKILL.md",
+    scriptRel: "skills/check-memory-health/scripts/memory-health.ts",
+  },
+] as const;
+
+describe("plugin: контракт регистрации навыков", () => {
+  test("setup регистрирует оба навыка с id/name/content из своих SKILL.md, cleanup диспозит", async () => {
     const { context, skill } = createSkillContext();
     const cleanup = await pluginDefault.setup(context);
     try {
-      expect(skill.entries.length).toBe(1);
-      const entry = skill.entries[0];
-      expect(entry.id).toBe("check-memory-health");
-      expect(entry.name).toBe("check-memory-health");
-      // Путь — абсолютный путь настоящего ресурса (Skill.Info.path в SDK — AbsolutePath).
-      expect(entry.path).toBe(
-        fileURLToPath(new URL("../skills/check-memory-health/SKILL.md", import.meta.url)),
-      );
-      // Ожидание строится от настоящего ресурса, не от констант реализации.
-      const source = await readFile(
-        new URL("../skills/check-memory-health/SKILL.md", import.meta.url),
-        "utf8",
-      );
-      const parsed = parseFrontmatter(source);
-      // parsed.description — string | undefined; при undefined равенство не сойдётся.
-      expect(entry.description).toBe(parsed.description ?? "");
-      // Относительный путь скрипта в ресурсе заменён на абсолютный (исполняется агентом
-      // в каталоге проекта, где путь плагина не резолвится).
+      expect(skill.entries.length).toBe(2);
       const scriptPath = fileURLToPath(
         new URL("../skills/check-memory-health/scripts/memory-health.ts", import.meta.url),
       );
-      expect(entry.content).toBe(
-        parsed.body.replaceAll("skills/check-memory-health/scripts/memory-health.ts", scriptPath),
-      );
-      // Маркер подстановки реально присутствует в ресурсе: без него обе стороны
-      // этого toBe совпадали бы с непоставленным относительным путём.
-      expect(entry.content).toContain(scriptPath);
+      // Абсолютный путь CLI-скрипта указывает на существующий файл.
+      expect(existsSync(scriptPath)).toBe(true);
+      for (const { resource, scriptRel } of SKILL_TEST_CASES) {
+        const entry = skill.entries.find((candidate) =>
+          candidate.path.endsWith(resource.replace("../", "")),
+        );
+        expect(entry).toBeDefined();
+        // Ожидание строится от настоящего ресурса, не от констант реализации.
+        const source = await readFile(new URL(resource, import.meta.url), "utf8");
+        const parsed = parseFrontmatter(source);
+        expect(entry?.id).toBe(parsed.name);
+        expect(entry?.name).toBe(parsed.name);
+        expect(entry?.path).toBe(fileURLToPath(new URL(resource, import.meta.url)));
+        // parsed.description — string | undefined; при undefined равенство не сойдётся.
+        expect(entry?.description).toBe(parsed.description ?? "");
+        expect(entry?.content).toBe(parsed.body.replaceAll(scriptRel, scriptPath));
+        // Маркер подстановки реально присутствует в ресурсе: без него обе стороны
+        // этого toBe совпадали бы с непоставленным относительным путём.
+        expect(entry?.content).toContain(scriptPath);
+      }
 
       await cleanup();
       expect(skill.disposed).toBe(true);
@@ -169,12 +180,19 @@ describe("plugin: контракт навыка check-memory-health", () => {
     }
   });
 
-  test("нет skill-домена: setup успешен, инструменты зарегистрированы, в логе пропуск", async () => {
-    const { context, added } = createSkillContext(false);
+  test("нет skill-домена: setup успешен, инструменты зарегистрированы, в логе пропуск обоих с путями", async () => {
+    const { context, added, skill } = createSkillContext(false);
     const cleanup = await pluginDefault.setup(context);
     try {
       expect(added.map((tool) => tool.name).sort()).toEqual(["memory_list", "memory_save"]);
-      expect(await readPluginLog()).toContain("skill-домен недоступен");
+      expect(skill.entries.length).toBe(0);
+      const log = await readPluginLog();
+      expect(log).toContain(
+        "skill-домен недоступен — навык пропущен (../skills/check-memory-health/SKILL.md)",
+      );
+      expect(log).toContain(
+        "skill-домен недоступен — навык пропущен (../skills/memory-inventory/SKILL.md)",
+      );
     } finally {
       await cleanup();
     }
@@ -182,23 +200,55 @@ describe("plugin: контракт навыка check-memory-health", () => {
 
   test("нечитаемый ресурс: registerMemorySkill возвращает undefined без throw, домен не вызван", async () => {
     const { context, skill } = createSkillContext();
-    const registration = await registerMemorySkill(context, "../skills/does-not-exist/SKILL.md");
+    const registration = await registerMemorySkill(
+      context,
+      "../skills/does-not-exist/SKILL.md",
+      "skills/does-not-exist/scripts/memory-health.ts",
+    );
     expect(registration).toBeUndefined();
     expect(skill.entries).toEqual([]);
-    expect(await readPluginLog()).toContain("ресурс навыка нечитаем");
+    const log = await readPluginLog();
+    expect(log).toContain("ресурс навыка нечитаем");
+    expect(log).toContain("../skills/does-not-exist/SKILL.md");
   });
 
-  test("ошибка skill.transform не прерывает setup: инструменты зарегистрированы, в логе запись", async () => {
-    const { context, added } = createSkillContext();
+  test("registerMemorySkill с настоящим ресурсом memory-inventory регистрирует навык", async () => {
+    const { context, skill } = createSkillContext();
+    const registration = await registerMemorySkill(
+      context,
+      "../skills/memory-inventory/SKILL.md",
+      "skills/check-memory-health/scripts/memory-health.ts",
+    );
+    expect(registration).toBeDefined();
+    expect(skill.entries.length).toBe(1);
+    expect(skill.entries[0].name).toBe("memory-inventory");
+  });
+
+  test("ошибка skill.transform для memory-inventory не прерывает setup: check-memory-health зарегистрирован", async () => {
+    const { context, added, skill } = createSkillContext();
     context.skill = {
-      transform: () => {
-        throw new Error("transform сломан");
+      transform: (apply) => {
+        let thrown = false;
+        apply({
+          add: (entry) => {
+            if (entry.name === "memory-inventory" && !thrown) {
+              thrown = true;
+              throw new Error("transform сломан");
+            }
+            skill.entries.push(entry);
+          },
+        });
+        return Promise.resolve({ dispose: async () => {} });
       },
     };
     const cleanup = await pluginDefault.setup(context);
     try {
       expect(added.map((tool) => tool.name).sort()).toEqual(["memory_list", "memory_save"]);
-      expect(await readPluginLog()).toContain("ошибка регистрации навыка");
+      expect(skill.entries.map((entry) => entry.name)).toEqual(["check-memory-health"]);
+      const log = await readPluginLog();
+      expect(log).toContain(
+        "ошибка регистрации навыка — пропуск (../skills/memory-inventory/SKILL.md)",
+      );
     } finally {
       await cleanup();
     }

@@ -41,8 +41,10 @@ async function quarantineCorruptFile(path: string): Promise<string | null> {
   }
 }
 
+export const INDEX_TRUNCATION_MARKER_PREFIX = "> Index truncated: kept ";
+
 function truncationMarker(shown: number, total: number): string {
-  return `> Index truncated: kept ${shown} of ${total} memories (limit ${INDEX_MAX_LINES} lines / ${INDEX_MAX_CHARS} chars).`;
+  return `${INDEX_TRUNCATION_MARKER_PREFIX}${shown} of ${total} memories (limit ${INDEX_MAX_LINES} lines / ${INDEX_MAX_CHARS} chars).`;
 }
 
 // Резерв под «\n» + финальный маркер обрезки при символьном усечении: длина маркера с

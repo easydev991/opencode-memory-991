@@ -4,8 +4,11 @@ import { stat } from "node:fs/promises";
 import {
   type CheckResult,
   checkMemoryDir,
+  ENTRY_LINE_RE,
   type FixResult,
   fixMemoryDir,
+  parseIndexTruncationMarker,
+  reindexMemoryDir,
 } from "../../../src/health";
 import { resolveProjectMemoryDir } from "../../../src/paths";
 
@@ -17,10 +20,10 @@ import { resolveProjectMemoryDir } from "../../../src/paths";
  */
 
 const USAGE =
-  "Использование: bun skills/check-memory-health/scripts/memory-health.ts check|fix [каталог-памяти]";
+  "Использование: bun skills/check-memory-health/scripts/memory-health.ts check|fix|reindex [каталог-памяти]";
 
 const mode = process.argv[2];
-if (mode !== "check" && mode !== "fix") {
+if (mode !== "check" && mode !== "fix" && mode !== "reindex") {
   // Неверный режим — ошибка запуска (код 2): код 1 занят «найдены проблемы».
   console.error(USAGE);
   process.exit(2);
@@ -111,6 +114,24 @@ try {
     console.log(`Каталог памяти: ${memoryDir}`);
     reportCheck(result);
     process.exitCode = result.hasProblems ? 1 : 0;
+  } else if (mode === "reindex") {
+    const result = await reindexMemoryDir(memoryDir);
+    console.log(`Каталог памяти: ${memoryDir}`);
+    const count = result.content.split("\n").filter((line) => ENTRY_LINE_RE.test(line)).length;
+    console.log(`\nПамятей в индексе: ${count}`);
+    const marker = result.content.split("\n").map(parseIndexTruncationMarker).find(Boolean);
+    if (marker === undefined) {
+      console.log("Обрезки по бюджету нет.");
+    } else {
+      // Обрезка — информационная и на код выхода не влияет (код 0); непомещённые памяти
+      // ниже честно показывает reportCheck как «нет строки в индексе».
+      const missed = marker.total - marker.kept;
+      console.log(
+        `Индекс обрезан по бюджету: kept ${marker.kept} of ${marker.total}, не попали ${missed}.`,
+      );
+    }
+    reportCheck(result.check);
+    process.exitCode = 0;
   } else {
     const result = await fixMemoryDir(memoryDir);
     console.log(`Каталог памяти: ${memoryDir}`);
