@@ -7,7 +7,9 @@ import {
   formatHook,
   INDEX_MAX_CHARS,
   INDEX_MAX_LINES,
+  INDEX_TRUNCATION_MARKER_PREFIX,
   MEMORY_INDEX_FILE_NAME,
+  rebuildMemoryIndex,
   staleSuffix,
 } from "./index";
 import { atomicWriteText, withFileLock } from "./storage";
@@ -25,7 +27,20 @@ import { atomicWriteText, withFileLock } from "./storage";
 const QUARANTINE_RE = /\.corrupt-\d+-\d+-[0-9a-f-]+$/;
 
 /** Строка индекса «- [name](file.md) — hook»: файл памяти берётся из скобок ссылки. */
-const ENTRY_LINE_RE = /^- \[[^\]]*\]\(([^)]+)\)/;
+export const ENTRY_LINE_RE = /^- \[[^\]]*\]\(([^)]+)\)/;
+
+/**
+ * Разбор маркера обрезки индекса (truncationMarker) и его счётчиков; сам префикс
+ * живёт в src/index.ts рядом с формированием маркера — единая точка правды там.
+ */
+export function parseIndexTruncationMarker(
+  line: string,
+): { kept: number; total: number } | undefined {
+  if (!line.startsWith(INDEX_TRUNCATION_MARKER_PREFIX)) return undefined;
+  const match = /kept (\d+) of (\d+)/.exec(line);
+  if (!match) return undefined;
+  return { kept: Number(match[1]), total: Number(match[2]) };
+}
 
 export type FrontmatterIssueKind =
   | "structural"
@@ -397,6 +412,33 @@ export async function fixMemoryDir(memoryDir: string): Promise<FixResult> {
   );
 }
 
+export interface ReindexResult {
+  /** Собранный текст индекса (какой был записан в MEMORY.md, включая маркер обрезки). */
+  content: string;
+  /** Итог повторной проверки после пересборки. */
+  check: CheckResult;
+}
+
+/**
+ * Пересборка индекса MEMORY.md по правилам плагина (task 1.1 change add-memory-inventory-skill):
+ * та же пересборка, что у каждого memory_save, без изменения файлов памяти — кроме файла
+ * с невалидным frontmatter, который уходит в карантин *.corrupt-*. Файлы памяти не трогаются.
+ */
+export async function reindexMemoryDir(memoryDir: string): Promise<ReindexResult> {
+  // Несуществующий каталог — чистый проект без памятей: ранний выход до лока, иначе
+  // withFileLock создал бы каталог памяти (mkdir в src/storage.ts) как побочный эффект reindex.
+  try {
+    await stat(memoryDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return { content: "", check: await checkMemoryDir(memoryDir) };
+  }
+  return withFileLock(join(memoryDir, MEMORY_INDEX_FILE_NAME), async () => {
+    const content = await rebuildMemoryIndex(memoryDir);
+    return { content, check: await checkMemoryDir(memoryDir) };
+  });
+}
+
 async function fixMemoryDirUnlocked(memoryDir: string): Promise<FixResult> {
   const { mdFiles, quarantine } = await listMemoryFiles(memoryDir);
   const restored: string[] = [];
@@ -470,7 +512,7 @@ async function fixMemoryDirUnlocked(memoryDir: string): Promise<FixResult> {
   // Маркер обрезки остаётся последней строкой индекса (как в src/index.ts): недостающие
   // строки встают перед ним.
   const last = kept.at(-1);
-  const lines = last?.startsWith("> Index truncated:")
+  const lines = last?.startsWith(INDEX_TRUNCATION_MARKER_PREFIX)
     ? [...kept.slice(0, -1), ...appended, last]
     : [...kept, ...appended];
   const newContent = lines.length > 0 ? `${lines.join("\n")}\n` : "";

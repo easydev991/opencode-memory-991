@@ -2,11 +2,21 @@ import { describe, expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { type MemoryType, parseFrontmatter, serializeFrontmatter } from "./frontmatter";
-import { checkMemoryDir, fixMemoryDir } from "./health";
-import { INDEX_MAX_CHARS, INDEX_MAX_LINES, MEMORY_INDEX_FILE_NAME } from "./index";
+import {
+  checkMemoryDir,
+  fixMemoryDir,
+  parseIndexTruncationMarker,
+  reindexMemoryDir,
+} from "./health";
+import {
+  INDEX_MAX_CHARS,
+  INDEX_MAX_LINES,
+  MEMORY_INDEX_FILE_NAME,
+  rebuildMemoryIndex,
+} from "./index";
 import { resolveProjectMemoryDir } from "./paths";
 
 // Логика check/fix хранилища (tasks 1.1–1.3 change add-memory-health-skill).
@@ -723,6 +733,88 @@ describe("CLI memory-health.ts: коды выхода и каталог", () => 
     }
   });
 
+  test("reindex: вычисленный несуществующий каталог — код 0 и каталог не создан", async () => {
+    const root = await makeMemoryDir("ocm-health-cli-reindex-missing-");
+    try {
+      const project = join(root, "My Project");
+      await mkdir(project);
+      const env = { ...process.env, XDG_DATA_HOME: root };
+      const result = await run("reindex", undefined, { cwd: project, env });
+      expect(result.code).toBe(0);
+      expect(await readdir(root)).not.toContain("opencode-memory");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reindex: пересобирает индекс и всегда код 0", async () => {
+    const dir = await makeMemoryDir("ocm-health-cli-reindex-");
+    try {
+      await writeMemory(dir, "login.md", "Логин", "Как устроен вход", "project");
+      const result = await run("reindex", dir);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("Памятей в индексе: 1");
+      expect(result.stdout).toContain("Обрезки по бюджету нет.");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reindex: обрезка по бюджету — код 0, «не попали» в отчёте, непомещённые видны в check", async () => {
+    const dir = await makeMemoryDir("ocm-health-cli-reindex-truncate-");
+    try {
+      for (let i = 0; i < INDEX_MAX_LINES + 1; i++) {
+        await writeMemory(
+          dir,
+          `m${String(i).padStart(3, "0")}.md`,
+          `mem-${i}`,
+          `Память номер ${i}`,
+          "project",
+        );
+      }
+      const result = await run("reindex", dir);
+      // Обрезка — код 0, но повторный check честно показывает непомещённые памяти.
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`Памятей в индексе: ${INDEX_MAX_LINES - 1}`);
+      expect(result.stdout).toContain(
+        `Индекс обрезан по бюджету: kept ${INDEX_MAX_LINES - 1} of ${INDEX_MAX_LINES + 1}, не попали 2.`,
+      );
+      expect(result.stdout).toContain("нет строки в индексе: m000.md, m001.md");
+      expect(result.stdout).toContain("Итог: найдены проблемы.");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reindex: повреждённый файл перечислен в блоке карантина отчёта, код 0", async () => {
+    const dir = await makeMemoryDir("ocm-health-cli-reindex-quarantine-");
+    try {
+      await writeMemory(dir, "login.md", "Логин", "Как устроен вход", "project");
+      await writeRaw(dir, "broken.md", "вообще не frontmatter\n");
+      const result = await run("reindex", dir);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("Карантин — недоступны плагину (1):");
+      expect(result.stdout).toContain("broken.md.corrupt-");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reindex: явно заданный несуществующий путь или файл — код 2", async () => {
+    const dir = await makeMemoryDir("ocm-health-cli-reindex-arg-");
+    try {
+      await writeRaw(dir, "plain.txt", "не каталог\n");
+      const missing = await run("reindex", join(dir, "nope"));
+      expect(missing.code).toBe(2);
+      expect(missing.stderr).toContain("не существует");
+      const notDir = await run("reindex", join(dir, "plain.txt"));
+      expect(notDir.code).toBe(2);
+      expect(notDir.stderr).toContain("не является каталогом");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("аргумент — обычный файл или несуществующий путь: код 2, без стека", async () => {
     const dir = await makeMemoryDir("ocm-health-cli-arg-");
     try {
@@ -755,6 +847,147 @@ describe("CLI memory-health.ts: коды выхода и каталог", () => 
       }
     } finally {
       await chmod(dir, 0o700);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+const QUARANTINE_RE = /\.corrupt-\d+-\d+-[0-9a-f-]+$/;
+
+describe("reindexMemoryDir", () => {
+  // Карантинный суффикс — по паттерну quarantineCorruptFile (src/index.ts:34-42).
+  test("изменённое description попадает в индекс и в повторный check", async () => {
+    const dir = await makeMemoryDir("ocm-reindex-update-");
+    try {
+      await writeMemory(dir, "login.md", "Логин", "Как устроен вход", "project");
+      const first = await reindexMemoryDir(dir);
+      expect(first.content).toContain("- [Логин](login.md) — Как устроен вход");
+
+      await writeMemory(dir, "login.md", "Логин", "Обновлённое описание входа", "project");
+      const second = await reindexMemoryDir(dir);
+      expect(second.content).toContain("- [Логин](login.md) — Обновлённое описание входа");
+      expect(second.content).not.toContain("Как устроен вход");
+      expect(second.check.hasProblems).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("строка удалённого файла исчезает из индекса", async () => {
+    const dir = await makeMemoryDir("ocm-reindex-deleted-");
+    try {
+      await writeMemory(dir, "login.md", "Логин", "Как устроен вход", "project");
+      await writeMemory(dir, "ghost.md", "Призрак", "Одинокая память", "project");
+      await reindexMemoryDir(dir);
+
+      await rm(join(dir, "ghost.md"));
+      const result = await reindexMemoryDir(dir);
+      expect(result.content).toContain("- [Логин](login.md)");
+      expect(result.content).not.toContain("Призрак");
+      expect(result.content).not.toContain("ghost.md");
+      expect(result.check.hasProblems).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("обрезка по бюджету: 201 память — маркер kept/total в последней строке, непомещённые видны в check", async () => {
+    const dir = await makeMemoryDir("ocm-reindex-truncate-");
+    try {
+      for (let i = 0; i < INDEX_MAX_LINES + 1; i++) {
+        await writeMemory(
+          dir,
+          `m${String(i).padStart(3, "0")}.md`,
+          `mem-${i}`,
+          `Память номер ${i}`,
+          "project",
+        );
+      }
+      const result = await reindexMemoryDir(dir);
+      const lines = result.content.trimEnd().split("\n");
+      expect(lines).toHaveLength(INDEX_MAX_LINES);
+      const marker = parseIndexTruncationMarker(lines.at(-1) ?? "");
+      expect(marker).toEqual({ kept: INDEX_MAX_LINES - 1, total: INDEX_MAX_LINES + 1 });
+      // Непомещённые памяти остаются без строк индекса — check это показывает, не скрывая.
+      expect(result.check.hasProblems).toBe(true);
+      expect(result.check.index.missingEntries).toHaveLength(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("файлы памяти не изменены (снапшот до/после, кроме MEMORY.md и карантина)", async () => {
+    const dir = await makeMemoryDir("ocm-reindex-snapshot-");
+    try {
+      await writeMemory(dir, "login.md", "Логин", "Как устроен вход", "project");
+      await writeRaw(dir, "broken.md", "вообще не frontmatter\n");
+      const before = await snapshotDir(dir);
+
+      const result = await reindexMemoryDir(dir);
+      expect(result.content).toContain("- [Логин](login.md)");
+
+      const after = await snapshotDir(dir);
+      const quarantined = [...after.keys()].filter((name) => QUARANTINE_RE.test(name));
+      expect(quarantined.length).toBe(1);
+      expect(before.has(quarantined[0])).toBe(false);
+      for (const [name, content] of before) {
+        if (name === MEMORY_INDEX_FILE_NAME || name === "broken.md") continue;
+        expect(after.get(name)).toBe(content);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("файл с невалидным frontmatter переименован в *.corrupt-…", async () => {
+    const dir = await makeMemoryDir("ocm-reindex-quarantine-");
+    try {
+      await writeMemory(dir, "login.md", "Логин", "Как устроен вход", "project");
+      await writeRaw(dir, "broken.md", "вообще не frontmatter\n");
+      const result = await reindexMemoryDir(dir);
+
+      expect(await readdir(dir)).not.toContain("broken.md");
+      const names = await readdir(dir);
+      const quarantined = names.filter((name) => QUARANTINE_RE.test(name));
+      expect(quarantined.length).toBe(1);
+      expect(quarantined[0].startsWith("broken.md.corrupt-")).toBe(true);
+      expect(result.content).not.toContain("broken.md");
+
+      // Отчёт reindex перечисляет его в блоке карантина (CLI печатает result.check).
+      expect(result.check.quarantine).toEqual(quarantined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("несуществующий каталог не создаётся, результат пустой", async () => {
+    const dir = join(await makeMemoryDir("ocm-reindex-missing-"), "memory");
+    try {
+      const result = await reindexMemoryDir(dir);
+      expect(result.content).toBe("");
+      expect(result.check.issues).toEqual([]);
+      expect(result.check.quarantine).toEqual([]);
+      expect(result.check.hasProblems).toBe(false);
+      expect(await readdir(dirname(dir))).not.toContain(basename(dir));
+    } finally {
+      await rm(dirname(dir), { recursive: true, force: true });
+    }
+  });
+
+  test("параллельные reindex и rebuildMemoryIndex сериализованы локом, итог соответствует файлам", async () => {
+    const dir = await makeMemoryDir("ocm-reindex-parallel-");
+    try {
+      await writeMemory(dir, "login.md", "Логин", "Как устроен вход", "project");
+      await writeMemory(dir, "notes.md", "Заметки", "Наблюдения за проектом", "project");
+
+      await Promise.all([reindexMemoryDir(dir), rebuildMemoryIndex(dir)]);
+
+      const content = await readFile(join(dir, MEMORY_INDEX_FILE_NAME), "utf8");
+      expect(content).toContain("- [Логин](login.md) — Как устроен вход");
+      expect(content).toContain("- [Заметки](notes.md) — Наблюдения за проектом");
+      const result = await reindexMemoryDir(dir);
+      expect(result.check.hasProblems).toBe(false);
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
