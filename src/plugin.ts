@@ -1087,10 +1087,30 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
   }
 
   // Регистрации под try/catch: при ошибке любой из них диспозятся уже зарегистрированные
-  // registrations — без висячих записей; INSTANCE_GUARD ещё не установлен (устанавливается
-  // после успешного setup), поэтому hot-reload сможет перерегистрироваться без дублей.
-  // Гейт нативных тулов (design D5): env читается в момент setup; без флага
-  // tool.transform не вызывается — регистрация memory_save/memory_list идёт через MCP.
+  // Навыки и слэш-команды — ПЕРВЫМИ, до любых await основных регистраций: desktop-UI
+  // запрашивает реестры навыков/команд при старте сессии и кэширует ответ (503-пока-
+  // грузится); медленный setup с отложенными transform'ами даёт UI закэшировать список
+  // без наших записей. Порядок — как у референсных плагинов: transform'ы в начале setup.
+  // Свой try/catch на каждый: ошибка одной регистрации не прерывает остальные
+  // (Decision 3: деградация — пропуск), rollback-ветка ниже их не накрывает.
+  for (const { resource, script } of SKILL_RESOURCES) {
+    try {
+      const skillRegistration = await registerMemorySkill(context, resource, script);
+      if (skillRegistration !== undefined) registrations.push(skillRegistration);
+    } catch (error) {
+      logMemory(`skill: ошибка регистрации навыка — пропуск (${resource}): ${errorText(error)}`);
+    }
+  }
+  try {
+    const commandRegistration = await registerMemoryCommands(context);
+    if (commandRegistration !== undefined) registrations.push(commandRegistration);
+  } catch (error) {
+    logMemory(`command: ошибка регистрации команд — пропуск: ${errorText(error)}`);
+  }
+
+  // Основные регистрации (тулы по гейту D5 + context-хук) — после навыков/команд:
+  // ошибка любой из них откатывает только их; навыки/команды выше уже зарегистрированы
+  // и диспозятся через общий registrations при внешнем сбое setup.
   const nativeToolsEnabled = process.env[NATIVE_TOOLS_ENV] === "1";
   try {
     if (nativeToolsEnabled) {
@@ -1110,28 +1130,6 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
     stopped = true;
     await Promise.allSettled(registrations.splice(0).map((registration) => registration.dispose()));
     throw error;
-  }
-
-  // Навыки — отдельный цикл с try/catch на каждый после основных регистраций: ошибка
-  // одного навыка не попадает в rollback-ветку инструментов, логируется и не прерывает
-  // регистрацию остальных (Decision 3: деградация — пропуск).
-  for (const { resource, script } of SKILL_RESOURCES) {
-    try {
-      const skillRegistration = await registerMemorySkill(context, resource, script);
-      if (skillRegistration !== undefined) registrations.push(skillRegistration);
-    } catch (error) {
-      logMemory(`skill: ошибка регистрации навыка — пропуск (${resource}): ${errorText(error)}`);
-    }
-  }
-
-  // Слэш-команды (design D2) — после цикла навыков и вне env-гейта нативных тулов:
-  // команды — часть интерфейса плагина, а не нативных тулов. Свой try/catch: ошибка
-  // не попадает в rollback-ветку основных регистраций, setup продолжается (Decision 3).
-  try {
-    const commandRegistration = await registerMemoryCommands(context);
-    if (commandRegistration !== undefined) registrations.push(commandRegistration);
-  } catch (error) {
-    logMemory(`command: ошибка регистрации команд — пропуск: ${errorText(error)}`);
   }
 
   logMemory(
