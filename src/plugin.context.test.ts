@@ -7,6 +7,7 @@ import pluginDefault, {
   MEMORY_PART_MARKER,
   type MemoryEvent,
   type MemoryTool,
+  NATIVE_TOOLS_ENV,
   type PluginContext,
   type SessionContextInput,
   type SessionState,
@@ -85,7 +86,17 @@ async function createTestPlugin(
     },
     event: wrapEvent ? wrapEvent(feed) : { subscribe: feed.subscribe },
   };
-  const cleanup = await pluginDefault.setup(context);
+  // Регистрация нативных тулов по умолчанию выключена (env-гейт, design D5) —
+  // контракт-тесты ставят флаг только на время setup.
+  const previous = process.env[NATIVE_TOOLS_ENV];
+  process.env[NATIVE_TOOLS_ENV] = "1";
+  let cleanup: () => Promise<void>;
+  try {
+    cleanup = await pluginDefault.setup(context);
+  } finally {
+    if (previous === undefined) delete process.env[NATIVE_TOOLS_ENV];
+    else process.env[NATIVE_TOOLS_ENV] = previous;
+  }
   const save = added.find((tool) => tool.name === "memory_save");
   if (!save) throw new Error("инструмент memory_save не зарегистрирован");
   return {
