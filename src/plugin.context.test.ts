@@ -129,6 +129,12 @@ function snapshotText(input: SessionContextInput): string {
   return parts[1].text;
 }
 
+function rulesText(input: SessionContextInput): string {
+  const parts = memoryParts(input);
+  expect(parts.length).toBe(2);
+  return parts[0].text;
+}
+
 async function saveMemory(
   save: MemoryTool,
   text: string,
@@ -171,6 +177,8 @@ describe("plugin: context-хук", () => {
       expect(rules.text).toContain("[[name]]");
       expect(rules.text).toContain("<system-reminder>");
       expect(rules.text).toContain("memory_save");
+      expect(rules.text).toContain("memory-inventory");
+      expect(rules.text).toContain("check-memory-health");
       expect(rules.text).not.toContain("with the Write tool");
       expect(rules.text).not.toContain("add a one-line pointer");
       expect(rules.text).not.toContain("delete memories that turn out to be wrong");
@@ -205,6 +213,8 @@ describe("plugin: context-хук", () => {
       await callContext(handle, third);
       expect(snapshotText(second)).toBe(snapshotText(first));
       expect(snapshotText(third)).toBe(snapshotText(first));
+      expect(rulesText(second)).toBe(rulesText(first));
+      expect(rulesText(third)).toBe(rulesText(first));
 
       await saveMemory(handle.save, "Beta fact", "beta", "project");
       const fourth = createContextInput("sess-1", "m4");
