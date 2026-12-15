@@ -1,0 +1,32 @@
+# Tasks
+
+## 1. Переиспользование логики тулов
+
+- [ ] 1.1 Тест (TDD): `createMemorySaveTool` без session-домена — сохранение работает, ветка `CHILD_SESSION` недостижима; plugin-путь с session не меняется. Verify: `bun test` — новый тест и существующие `plugin.save.test.ts`/`plugin.list.test.ts` зелёные
+- [ ] 1.2 Рефакторинг: `createMemorySaveTool(memoryDir, session?)` — session необязателен, при отсутствии проверка `isChildSession` пропускается; вызов в plugin.ts передаёт `context.session` как раньше. Verify: `bun test` — контрактные тесты зелёные без правок их кейсов
+
+## 2. Гейт нативных тулов
+
+- [ ] 2.1 Тест (TDD): setup плагина без `OCM991_NATIVE_TOOLS` — `context.tool.transform` не вызывается (тулов нет), инжект контекста и навыки работают; с `OCM991_NATIVE_TOOLS=1` — оба тула зарегистрированы. Verify: `bun test`
+- [ ] 2.2 Гейт в `src/plugin.ts` (обёртка `context.tool.transform`), env-константа в стиле `MEMORY_LOCK_TIMEOUT_MS`. Verify: тесты из 2.1 зелёные
+
+## 3. Транспорт JSON-RPC (сабсет MCP)
+
+- [ ] 3.1 Тесты (TDD) транспорта: `initialize` — эхо protocolVersion запроса клиента, `notifications/initialized` без ответа, `tools/list`, `tools/call`, `ping`, невалидный JSON → JSON-RPC error и процесс продолжает работу, неизвестный метод → JSON-RPC error. Verify: `bun test`
+- [ ] 3.2 Реализация транспорта: NDJSON (строка stdin = сообщение), ответы в stdout, диагностика в stderr, без runtime-зависимостей. Verify: тесты из 3.1 зелёные
+
+## 4. MCP-сервер
+
+- [ ] 4.1 Тесты (TDD) `tools/call`: контрактные кейсы из `plugin.save.test.ts`/`plugin.list.test.ts` через MCP-обёртку — валидное сохранение, дедуп, `INVALID_*`, `INJECTION_REJECTED`, private, over_limit, пустой `memory_list`; ошибки — structured `ok:false` в result, не JSON-RPC error; `tools/list` возвращает оба тула с input-схемами, идентичными plugin-тулам; outputSchema не экспонируется (иначе хост не парсит JSON-текст, см. design D3). Verify: `bun test`
+- [ ] 4.2 Тесты (TDD) резолва каталога: `MEMORY_PROJECT_DIR` приоритетнее cwd; формат каталога `<slug>-<hash16>/memory` тот же, что у плагина; общее хранилище с плагином (запись через MCP видна через `rebuildMemoryIndex`/чтение индекса). Verify: `bun test`
+- [ ] 4.3 Реализация `src/mcp-server.ts`: резолв по D4, фабрики тулов без session, маппинг Result → `content: [{ type: "text", text: JSON.stringify(output) }]`. Verify: тесты из 4.1–4.2 зелёные
+
+## 5. Упаковка и документация
+
+- [ ] 5.1 `bin` в package.json (`ocm991-mcp` → `./src/mcp-server.ts`) с shebang `#!/usr/bin/env bun`; `dependencies` остаются пустыми. Verify: `bun run src/mcp-server.ts` отвечает на `initialize`; `bun run check` зелёный
+- [ ] 5.2 README: канонический блок `mcp.servers.<имя>` для `.opencode/opencode.json` проекта — `type: "local"`, `command: ["bun", "<путь>/src/mcp-server.ts"]`, `environment: { MEMORY_PROJECT_DIR }`, `codemode: false` (дефолт true гонит тула в code-mode каталог), `protocol: "legacy"`; второй вариант для установленного пакета — `command: ["ocm991-mcp"]` при глобальной установке (bin в PATH) либо примечание, как получить фактический путь к `src/mcp-server.ts` после npm-установки; примечания: имена тулов у модели видны с префиксом имени сервера (`<сервер>_memory_save`), `OCM991_NATIVE_TOOLS=1` как откат, принятое ограничение child-session. Verify: шаги из README воспроизводятся дословно для обоих вариантов (конфиг проходит валидацию схемы хоста)
+
+## 6. Интеграция
+
+- [ ] 6.1 Гейт: `bun run check` (biome + `tsc --noEmit` + `bun test`) — всё зелёное. Verify: вывод команды
+- [ ] 6.2 Smoke реальным клиентом: handshake → `tools/list` → `memory_save` → `memory_list` на временном хранилище. Verify: ответ `{ ok: true }` и запись в индексе
