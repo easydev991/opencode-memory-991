@@ -22,7 +22,7 @@ const SENSITIVE_LABELS =
   /api(?:[_\s-]?key)|token|bearer|secret|credential|auth|auth[_-]?key|private[_-]?key/i;
 
 // Secret value pattern (excludes common delimiters and brackets)
-const SECRET_VALUE = String.raw`[^` + "`" + String.raw`'",，,\s\[]+`;
+const SECRET_VALUE = "[^`'\"，,\\s\\[]+";
 
 // Prefix patterns for different credential types
 const PIN_PREFIX = String.raw`(\bPIN\b(?:\s*(?:是|=|:|：)\s*|\s+(?![是=:：])))`;

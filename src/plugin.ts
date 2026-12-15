@@ -178,6 +178,14 @@ export type ListOutput = ListOkOutput | MemoryErrorOutput;
 export const LOCK_TIMEOUT_MS_ENV = "MEMORY_LOCK_TIMEOUT_MS";
 
 /**
+ * Имя env-флага, включающего нативную регистрацию memory_save/memory_list в setup
+ * (design D5): по умолчанию выключена — на хосте, теряющем plugin-тулы с codemode: false,
+ * доставка идёт через MCP-сервер; значение строго "1" возвращает plugin-доставку
+ * (откат для plugin-конфигурации). Context-инжект и навыки от флага не зависят.
+ */
+export const NATIVE_TOOLS_ENV = "OCM991_NATIVE_TOOLS";
+
+/**
  * Мягкий лимит размера текста памяти (символы): перелимит сохраняется с пометкой
  * over_limit (specs/memory-tools: «Soft-лимит размера памяти»); значение не задано
  * спекой, зафиксировано здесь и закреплено тестом.
@@ -399,7 +407,7 @@ function logSaveOutcome(project: string, name: string | undefined, output: SaveO
 // Инструмент memory_save
 // ============================================================
 
-function createMemorySaveTool(memoryDir: string, session: SessionDomain): MemoryTool {
+export function createMemorySaveTool(memoryDir: string, session?: SessionDomain): MemoryTool {
   // Тег проекта — каталог <slug>-<hash16> (basename самого memoryDir всегда «memory»).
   const project = basename(dirname(memoryDir));
   // Ранние отказы валидации тоже видны в логе: иначе «отказ валидации» неотличим
@@ -474,7 +482,9 @@ function createMemorySaveTool(memoryDir: string, session: SessionDomain): Memory
           );
         }
         savedName = name;
-        if (await isChildSession(session, toolContext.sessionID)) {
+        // session-домена нет на MCP-пути (tool без host-контекста): там проверка CHILD_SESSION
+        // недостижима и пропускается; plugin-путь (plugin.ts:939) продолжает передавать session.
+        if (session !== undefined && (await isChildSession(session, toolContext.sessionID))) {
           return rejectionWithLog(
             "CHILD_SESSION",
             "Memory cannot be saved from a subagent session.",
@@ -607,7 +617,7 @@ async function readIndexText(memoryDir: string): Promise<string> {
   }
 }
 
-function createMemoryListTool(memoryDir: string): MemoryTool {
+export function createMemoryListTool(memoryDir: string): MemoryTool {
   const project = basename(dirname(memoryDir));
   return {
     name: "memory_list",
@@ -933,13 +943,18 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
   // Регистрации под try/catch: при ошибке любой из них диспозятся уже зарегистрированные
   // registrations — без висячих записей; INSTANCE_GUARD ещё не установлен (устанавливается
   // после успешного setup), поэтому hot-reload сможет перерегистрироваться без дублей.
+  // Гейт нативных тулов (design D5): env читается в момент setup; без флага
+  // tool.transform не вызывается — регистрация memory_save/memory_list идёт через MCP.
+  const nativeToolsEnabled = process.env[NATIVE_TOOLS_ENV] === "1";
   try {
-    registrations.push(
-      await context.tool.transform((editor) => {
-        editor.add(createMemorySaveTool(memoryDir, context.session));
-        editor.add(createMemoryListTool(memoryDir));
-      }),
-    );
+    if (nativeToolsEnabled) {
+      registrations.push(
+        await context.tool.transform((editor) => {
+          editor.add(createMemorySaveTool(memoryDir, context.session));
+          editor.add(createMemoryListTool(memoryDir));
+        }),
+      );
+    }
     registrations.push(
       await context.session.hook("context", (input) =>
         run(input.sessionID, () => injectMemoryContext(input, memoryDir, sessionStates)),
@@ -963,7 +978,11 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
     }
   }
 
-  logMemory(`setup: dir=${memoryDir}, tools=memory_save+memory_list, инстанс зарегистрирован`);
+  logMemory(
+    `setup: dir=${memoryDir}, tools=${
+      nativeToolsEnabled ? "memory_save+memory_list" : "выключены (env-гейт)"
+    }, инстанс зарегистрирован`,
+  );
 
   // Перезапускаемый цикл событий: ошибка или завершение потока больше не останавливают
   // обработку session.compaction.ended до перезапуска процесса (спека memory-context:

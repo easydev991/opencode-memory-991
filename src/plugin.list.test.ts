@@ -5,7 +5,12 @@ import { join } from "node:path";
 
 import { holdLockScript, runChildScript, waitForLockFile } from "../tests/storage-child";
 import { resolveProjectMemoryDir } from "./paths";
-import pluginDefault, { type ListOutput, type MemoryTool, type PluginContext } from "./plugin";
+import pluginDefault, {
+  type ListOutput,
+  type MemoryTool,
+  NATIVE_TOOLS_ENV,
+  type PluginContext,
+} from "./plugin";
 
 // Тесты memory_list (tasks 5.3): текущий индекс MEMORY.md, явный пустой ответ на пустом
 // хранилище (без создания каталога памяти), чтение параллельно с записью без лока —
@@ -39,7 +44,17 @@ async function createTestPlugin(): Promise<TestPlugin> {
     },
     event: { subscribe: () => (async function* () {})() },
   };
-  const cleanup = await pluginDefault.setup(context);
+  // Регистрация нативных тулов по умолчанию выключена (env-гейт, design D5) —
+  // контракт-тесты ставят флаг только на время setup.
+  const previous = process.env[NATIVE_TOOLS_ENV];
+  process.env[NATIVE_TOOLS_ENV] = "1";
+  let cleanup: () => Promise<void>;
+  try {
+    cleanup = await pluginDefault.setup(context);
+  } finally {
+    if (previous === undefined) delete process.env[NATIVE_TOOLS_ENV];
+    else process.env[NATIVE_TOOLS_ENV] = previous;
+  }
   const save = added.find((tool) => tool.name === "memory_save");
   const list = added.find((tool) => tool.name === "memory_list");
   if (!save || !list) throw new Error("инструменты memory_save/memory_list не зарегистрированы");

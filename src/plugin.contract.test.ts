@@ -10,6 +10,7 @@ import { resolveMemoryRoot } from "./paths";
 import pluginDefault, {
   type MemorySkill,
   type MemoryTool,
+  NATIVE_TOOLS_ENV,
   type PluginContext,
   registerMemorySkill,
 } from "./plugin";
@@ -41,6 +42,19 @@ function createContractContext(): { context: PluginContext; added: MemoryTool[] 
   return { context, added };
 }
 
+// Регистрация нативных тулов по умолчанию выключена (env-гейт, design D5) —
+// контракт-тесты ставят флаг только на время setup (образец — plugin.save.test.ts).
+async function setupWithNativeTools(context: PluginContext): Promise<() => Promise<void>> {
+  const previous = process.env[NATIVE_TOOLS_ENV];
+  process.env[NATIVE_TOOLS_ENV] = "1";
+  try {
+    return await pluginDefault.setup(context);
+  } finally {
+    if (previous === undefined) delete process.env[NATIVE_TOOLS_ENV];
+    else process.env[NATIVE_TOOLS_ENV] = previous;
+  }
+}
+
 describe("plugin: контракт регистрации инструментов", () => {
   test("default-экспорт — { id, setup }", () => {
     expect(typeof pluginDefault.id).toBe("string");
@@ -50,7 +64,7 @@ describe("plugin: контракт регистрации инструменто
 
   test("setup регистрирует ровно memory_save + memory_list, оба с codemode: false", async () => {
     const { context, added } = createContractContext();
-    const cleanup = await pluginDefault.setup(context);
+    const cleanup = await setupWithNativeTools(context);
     expect(typeof cleanup).toBe("function");
 
     expect(added.map((tool) => tool.name).sort()).toEqual(["memory_list", "memory_save"]);
@@ -67,7 +81,7 @@ describe("plugin: контракт регистрации инструменто
 
   test("setup возвращает cleanup, который можно вызвать повторно без ошибки", async () => {
     const { context } = createContractContext();
-    const cleanup = await pluginDefault.setup(context);
+    const cleanup = await setupWithNativeTools(context);
     await cleanup();
     await cleanup();
   });
@@ -146,7 +160,7 @@ const SKILL_TEST_CASES = [
 describe("plugin: контракт регистрации навыков", () => {
   test("setup регистрирует оба навыка с id/name/content из своих SKILL.md, cleanup диспозит", async () => {
     const { context, skill } = createSkillContext();
-    const cleanup = await pluginDefault.setup(context);
+    const cleanup = await setupWithNativeTools(context);
     try {
       expect(skill.entries.length).toBe(2);
       const scriptPath = fileURLToPath(
@@ -182,7 +196,7 @@ describe("plugin: контракт регистрации навыков", () =>
 
   test("нет skill-домена: setup успешен, инструменты зарегистрированы, в логе пропуск обоих с путями", async () => {
     const { context, added, skill } = createSkillContext(false);
-    const cleanup = await pluginDefault.setup(context);
+    const cleanup = await setupWithNativeTools(context);
     try {
       expect(added.map((tool) => tool.name).sort()).toEqual(["memory_list", "memory_save"]);
       expect(skill.entries.length).toBe(0);
@@ -241,7 +255,7 @@ describe("plugin: контракт регистрации навыков", () =>
         return Promise.resolve({ dispose: async () => {} });
       },
     };
-    const cleanup = await pluginDefault.setup(context);
+    const cleanup = await setupWithNativeTools(context);
     try {
       expect(added.map((tool) => tool.name).sort()).toEqual(["memory_list", "memory_save"]);
       expect(skill.entries.map((entry) => entry.name)).toEqual(["check-memory-health"]);

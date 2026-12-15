@@ -6,7 +6,7 @@
 
 ## What Changes
 
-- Новый `src/mcp-server.ts`: stdio MCP-сервер (JSON-RPC 2.0, NDJSON-фрейминг), экспонирующий `memory_save` и `memory_list` с тем же контрактом, что у plugin-тулов: те же input-схемы, коды ошибок (`INVALID_TEXT`, `INVALID_NAME`, `INVALID_TYPE`, `PRIVATE_CONTENT`, `INJECTION_REJECTED`, `NAME_TAKEN`, `ELOCKTIMEOUT`, `STORAGE_ERROR`; единственное исключение — `CHILD_SESSION`, в MCP не возвращается, см. ограничение ниже), формат output. Тела execute НЕ дублируются — переиспользуются существующие модули (валидация, `redactCredentials`, дедуп, `withFileLock`, `atomicWriteText`, `rebuildMemoryIndex`).
+- Новый `src/mcp-server.ts` (с вспомогательным модулем транспорта `src/mcp-transport.ts`): stdio MCP-сервер (JSON-RPC 2.0, NDJSON-фрейминг), экспонирующий `memory_save` и `memory_list` с тем же контрактом, что у plugin-тулов: те же input-схемы, коды ошибок (`INVALID_TEXT`, `INVALID_NAME`, `INVALID_TYPE`, `PRIVATE_CONTENT`, `INJECTION_REJECTED`, `NAME_TAKEN`, `ELOCKTIMEOUT`, `STORAGE_ERROR`; единственное исключение — `CHILD_SESSION`, в MCP не возвращается, см. ограничение ниже), формат output. Тела execute НЕ дублируются — переиспользуются существующие модули (валидация, `redactCredentials`, дедуп, `withFileLock`, `atomicWriteText`, `rebuildMemoryIndex`).
 - Транспорт — минимальный рукописный stdio JSON-RPC (сабсет: `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, `ping`): **без runtime-зависимостей**, инвариант plugin-packaging сохраняется (официальный SDK отвергнут как runtime-зависимость).
 - `bin` в package.json (`ocm991-mcp` → `src/mcp-server.ts`) для ручного запуска; хост спавнит MCP-сервер по `command` из конфига и bin не использует.
 - Резолв хранилища: env-оверрайд `MEMORY_PROJECT_DIR` (приоритет над автоопределением), иначе автоопределение из cwd процесса по `resolveProjectMemoryDir` — тот же формат каталога `<slug>-<hash16>/memory`, что пишет плагин; хранилище безопасно шарится (локи pid-based кросс-процессные). Env из конфига мержится с окружением хоста (`extendEnv`), cwd опционален.
@@ -28,7 +28,7 @@
 
 ## Impact
 
-- Код: новый `src/mcp-server.ts`; гейт регистрации в `src/plugin.ts` (стр. ~937-942); `bin` в `package.json`; README. Форматы хранения и логика памяти не меняются.
+- Код: новый `src/mcp-server.ts`; гейт регистрации в `src/plugin.ts` (гейт регистрации тулов); `bin` в `package.json`; README. Форматы хранения и логика памяти не меняются.
 - Зависимости: runtime-зависимостей нет (транспорт рукописный); devDeps без изменений.
 - Хранилище: общий каталог между процессом плагина и MCP-сервером безопасен (кросс-процессные pid-based локи, атомарная запись).
 - Тесты: контрактные тесты `plugin.save.test.ts`/`plugin.list.test.ts` переиспользуются для MCP-обёртки; новые тесты транспорта и гейта регистрации. Гейт: `bun run check`.
