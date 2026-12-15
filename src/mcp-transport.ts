@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 // serverInfo initialize: стабильные константы (имя пакета; версия дублирует
 // package.json — совпадение закреплено тестом в mcp-transport.test.ts).
 const SERVER_NAME = "ocm991";
-export const SERVER_VERSION = "0.4.0";
+export const SERVER_VERSION = "0.4.1";
 
 /** Legacy-ревизия протокола хоста, если клиент не прислал свою (версию не валидируем). */
 const DEFAULT_PROTOCOL_VERSION = "2025-11-25";
