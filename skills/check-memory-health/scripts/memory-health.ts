@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import { stat } from "node:fs/promises";
 
 import {
@@ -10,12 +9,13 @@ import {
   parseIndexTruncationMarker,
   reindexMemoryDir,
 } from "../../../src/health";
-import { resolveProjectMemoryDir } from "../../../src/paths";
+import { resolveProjectCanonical, resolveProjectMemoryDir } from "../../../src/paths";
 
 /**
  * CLI-обёртка навыка check-memory-health (task 2.2 change add-memory-health-skill):
  * первый аргумент — режим check|fix, второй опциональный — каталог памяти (иначе
- * resolveProjectMemoryDir от realpath рабочего каталога); человекочитаемый отчёт в stdout,
+ * resolveProjectMemoryDir от canonical проекта рабочего каталога — то же правило,
+ * что у MCP-сервера); человекочитаемый отчёт в stdout,
  * коды выхода 0/1/2 по спеке (design Decision 4 — тонкая обёртка над src/health.ts).
  */
 
@@ -29,7 +29,8 @@ if (mode !== "check" && mode !== "fix" && mode !== "reindex") {
   process.exit(2);
 }
 
-const memoryDir = process.argv[3] ?? resolveProjectMemoryDir(realpathSync(process.cwd()));
+const memoryDir =
+  process.argv[3] ?? resolveProjectMemoryDir(resolveProjectCanonical(process.cwd()));
 
 // Явно заданный каталог обязан существовать: иначе опечатка дала бы чистый отчёт
 // «проблем не найдено» (listMemoryFiles глотает ENOENT). Для вычисленного пути

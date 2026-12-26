@@ -733,6 +733,26 @@ describe("CLI memory-health.ts: коды выхода и каталог", () => 
     }
   });
 
+  test("без аргумента из подкаталога репозитория — хранилище корня (canonical проекта)", async () => {
+    const root = await makeMemoryDir("ocm-health-cli-canonical-");
+    try {
+      const repo = join(root, "repo");
+      const subdir = join(repo, "sub");
+      // Маркер .git — каталог (git не вызывается): canonical подкаталога — корень репозитория.
+      await mkdir(join(repo, ".git"), { recursive: true });
+      await mkdir(subdir);
+      const env = { ...process.env, XDG_DATA_HOME: root };
+
+      const result = await run("check", undefined, { cwd: subdir, env });
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(
+        `Каталог памяти: ${resolveProjectMemoryDir(realpathSync(repo), env)}`,
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("reindex: вычисленный несуществующий каталог — код 0 и каталог не создан", async () => {
     const root = await makeMemoryDir("ocm-health-cli-reindex-missing-");
     try {

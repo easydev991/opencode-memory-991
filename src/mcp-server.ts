@@ -1,9 +1,8 @@
 #!/usr/bin/env bun
-import { realpathSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import { logMemory } from "./log";
 import { InvalidRequestError, isRecord, type McpHandlers, startMcpStdio } from "./mcp-transport";
-import { resolveProjectMemoryDir } from "./paths";
+import { canonicalizePath, resolveProjectCanonical, resolveProjectMemoryDir } from "./paths";
 import { createMemoryListTool, createMemorySaveTool, type MemoryTool } from "./plugin";
 
 // MCP-сервер тулов памяти (task 4.3, design D2–D4): склеивает транспорт
@@ -12,9 +11,11 @@ import { createMemoryListTool, createMemorySaveTool, type MemoryTool } from "./p
 // → tools/call content (D3): output сериализуется в JSON-текст — хост без
 // outputSchema парсит его в объект для модели; isError не выставляется, ошибки
 // тулов — данные, JSON-RPC error остаётся протокольным. Резолв каталога (D4):
-// MEMORY_PROJECT_DIR (canonical проекта) приоритетнее cwd, формат хранилища тот же,
-// что у плагина. Stdio-цикл — только под import.meta.main, чтобы импорт модуля
-// тестами не открывал stdin.
+// env MEMORY_PROJECT_DIR — готовый canonical-путь проекта; без env canonical
+// ищется от cwd, как у плагина (ближайший .git/.hg, связанный worktree → главный
+// worktree), формат хранилища тот же, что у плагина; стартовая диагностика —
+// logServerMemoryDirResolution. Stdio-цикл — только под import.meta.main, чтобы
+// импорт модуля тестами не открывал stdin.
 
 /** Env-оверрайд canonical-пути проекта (design D4); стиль константы — как NATIVE_TOOLS_ENV. */
 export const MEMORY_PROJECT_DIR_ENV = "MEMORY_PROJECT_DIR";
@@ -28,21 +29,41 @@ export const MEMORY_PROJECT_DIR_ENV = "MEMORY_PROJECT_DIR";
 export function resolveServerMemoryDir(
   env: Record<string, string | undefined> = process.env,
   cwd: string = process.cwd(),
+  // Предвычисленный canonical (main считает его один раз на старт); без него —
+  // обычный подъём по маркерам, как раньше.
+  canonical?: string,
 ): string {
-  const raw = env[MEMORY_PROJECT_DIR_ENV] || cwd;
-  // Канонизация как canonical плагина: хвостовой «/», симлинк, «/var» vs
-  // «/private/var» меняют hash16 — memory_save ответил бы ok:true в
-  // осиротевший каталог, невидимый для снапшот-инжекта плагина.
-  let canonical = raw;
-  try {
-    canonical = realpathSync(raw);
-  } catch {
-    // каталог ещё не существует — нормализуем лексически (хвостовой «/», «/a/./b»),
-    // чтобы hash16 совпал с canonical плагина после создания каталога; относительное
-    // значение против cwd не разворачиваем — оно уже попало в стартовое предупреждение
-    if (isAbsolute(raw)) canonical = resolve(raw);
+  const raw = env[MEMORY_PROJECT_DIR_ENV];
+  // env — готовый canonical-путь проекта (пустая строка считается отсутствующей,
+  // как в paths.ts); без env canonical ищется от cwd, как у плагина: ближайший
+  // .git/.hg, связанный worktree → главный, иначе хранилище cwd-подкаталога
+  // осиротеет относительно снапшот-инжекта плагина.
+  const resolved = raw ? canonicalizePath(raw) : (canonical ?? resolveProjectCanonical(cwd));
+  return resolveProjectMemoryDir(resolved, env);
+}
+
+/**
+ * Стартовая диагностика резолва до resolveServerMemoryDir (D4): незаданный env — уже не
+ * тихая потеря, сервер сам находит canonical проекта от cwd; предупреждение остаётся
+ * только для неабсолютного значения (тильда в JSON-конфиге не разворачивается) — тогда
+ * hash16 не совпадёт с каталогом плагина, а memory_save ответит ok:true. Canonical
+ * приходит предвычисленным (один вызов resolveProjectCanonical на старт, из main).
+ */
+export function logServerMemoryDirResolution(
+  configured: string,
+  cwd: string,
+  canonical?: string,
+): void {
+  if (!configured) {
+    const resolved = canonical ?? resolveProjectCanonical(cwd);
+    logMemory(
+      `mcp: ${MEMORY_PROJECT_DIR_ENV} не задан — canonical проекта рассчитан от cwd (${cwd} → ${resolved})`,
+    );
+  } else if (!isAbsolute(configured)) {
+    logMemory(
+      `mcp: ${MEMORY_PROJECT_DIR_ENV} не абсолютный путь (${configured}) — хранилище не совпадёт с плагином`,
+    );
   }
-  return resolveProjectMemoryDir(canonical, env);
 }
 
 /** Хендлеры tools/list и tools/call поверх фабрик plugin-тулов (D2/D3). */
@@ -77,19 +98,14 @@ export function createMcpHandlers(memoryDir: string): McpHandlers {
 }
 
 if (import.meta.main) {
-  // Тихая потеря памяти: env не задан (fallback к cwd спавненного процесса) либо
-  // не абсолютный путь (тильда в JSON-конфиге не разворачивается) — hash16 не
-  // совпадёт с каталогом плагина, а memory_save ответит ok:true.
-  const configured = process.env[MEMORY_PROJECT_DIR_ENV] || "";
-  if (!configured)
-    logMemory(
-      `mcp: ${MEMORY_PROJECT_DIR_ENV} не задан — canonical берётся из cwd (${process.cwd()}), хранилище не совпадёт с плагином`,
-    );
-  else if (!isAbsolute(configured))
-    logMemory(
-      `mcp: ${MEMORY_PROJECT_DIR_ENV} не абсолютный путь (${configured}) — хранилище не совпадёт с плагином`,
-    );
-  const memoryDir = resolveServerMemoryDir();
+  // Canonical считается один раз на старт и шарится в диагностику и резолв:
+  // иначе обе точки независимо ходят по маркерам и рискуют разъехаться.
+  const cwd = process.cwd();
+  const canonical = resolveProjectCanonical(cwd);
+  // Диагностика до резолва: незаданный env — информационная строка (canonical ищется
+  // от cwd спавна), предупреждение — только неабсолютный env.
+  logServerMemoryDirResolution(process.env[MEMORY_PROJECT_DIR_ENV] || "", cwd, canonical);
+  const memoryDir = resolveServerMemoryDir(undefined, cwd, canonical);
   startMcpStdio(createMcpHandlers(memoryDir));
   logMemory(`mcp: сервер запущен, dir=${memoryDir}`);
 }

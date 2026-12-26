@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-
-import { createMcpHandlers, MEMORY_PROJECT_DIR_ENV, resolveServerMemoryDir } from "./mcp-server";
+import { flushLog } from "./log";
+import {
+  createMcpHandlers,
+  logServerMemoryDirResolution,
+  MEMORY_PROJECT_DIR_ENV,
+  resolveServerMemoryDir,
+} from "./mcp-server";
 import { handleLine, type McpHandlers } from "./mcp-transport";
-import { resolveProjectMemoryDir } from "./paths";
+import { resolveMemoryRoot, resolveProjectMemoryDir } from "./paths";
 import {
   createMemoryListTool,
   createMemorySaveTool,
@@ -291,5 +296,113 @@ describe("mcp-server: резолв каталога (MEMORY_PROJECT_DIR)", () =>
       if (previous === undefined) delete process.env[MEMORY_PROJECT_DIR_ENV];
       else process.env[MEMORY_PROJECT_DIR_ENV] = previous;
     }
+  });
+});
+
+describe("mcp-server: canonical проекта от cwd (env не задан)", () => {
+  // Фикстуры синхронные (mkdtempSync + очистка в finally), git не вызывается — маркеры
+  // создаются файлами, как в paths.test.ts. tmpdir на macOS — симлинк (/var → /private/var),
+  // поэтому ожидания всегда через realpathSync. env-рекорд {} явный: XDG-корень в
+  // обеих частях сравнения берётся из него же, process.env тесты не трогают.
+
+  test("cwd-подкаталог репозитория с каталогом .git → хранилище корня, не подкаталога", () => {
+    const base = mkdtempSync(join(tmpdir(), "mcp-cwd-git-"));
+    try {
+      const root = join(base, "repo");
+      mkdirSync(join(root, ".git"), { recursive: true });
+      const sub = join(root, "src", "deep");
+      mkdirSync(sub, { recursive: true });
+      expect(resolveServerMemoryDir({}, sub)).toBe(resolveProjectMemoryDir(realpathSync(root), {}));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("cwd-подкаталог связанного worktree (.git-файл с gitdir:) → хранилище главного worktree", () => {
+    const base = mkdtempSync(join(tmpdir(), "mcp-cwd-wt-"));
+    try {
+      const main = join(base, "main");
+      const wtGitdir = join(main, ".git", "worktrees", "feat");
+      mkdirSync(wtGitdir, { recursive: true });
+      const wt = join(base, "wt");
+      const wtSub = join(wt, "src");
+      mkdirSync(wtSub, { recursive: true });
+      writeFileSync(join(wt, ".git"), `gitdir: ${wtGitdir}\n`);
+      expect(resolveServerMemoryDir({}, wtSub)).toBe(
+        resolveProjectMemoryDir(realpathSync(main), {}),
+      );
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("cwd без маркеров VCS → хранилище самого cwd (без подъёма)", () => {
+    const base = mkdtempSync(join(tmpdir(), "mcp-cwd-plain-"));
+    try {
+      const plain = join(base, "plain");
+      mkdirSync(plain);
+      expect(resolveServerMemoryDir({}, plain)).toBe(
+        resolveProjectMemoryDir(realpathSync(plain), {}),
+      );
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("env-подкаталог → хранилище подкаталога: env не поднимается к корню репозитория", () => {
+    const base = mkdtempSync(join(tmpdir(), "mcp-env-sub-"));
+    try {
+      const root = join(base, "repo");
+      mkdirSync(join(root, ".git"), { recursive: true });
+      const sub = join(root, "nested");
+      mkdirSync(sub);
+      const env = { [MEMORY_PROJECT_DIR_ENV]: sub };
+      expect(resolveServerMemoryDir(env, "/elsewhere")).toBe(
+        resolveProjectMemoryDir(realpathSync(sub), env),
+      );
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("mcp-server: диагностика резолва (logServerMemoryDirResolution)", () => {
+  // plugin.log общий на весь прогон (XDG изолирован preload) — перед каждым кейсом
+  // файл удаляется, «абсолютный env» проверяет отсутствие файла после flushLog
+  // (logMemory создаёт файл только при записи). Дубли на stderr — норма.
+  const logFile = () => join(resolveMemoryRoot(), "plugin.log");
+
+  test("env не задан: информационная строка о canonical от cwd, без «не совпадёт с плагином»", async () => {
+    await rm(logFile(), { force: true });
+    const base = mkdtempSync(join(tmpdir(), "mcp-log-cwd-"));
+    try {
+      const sub = join(base, "src");
+      mkdirSync(sub);
+      logServerMemoryDirResolution("", sub);
+      await flushLog();
+      const text = await Bun.file(logFile()).text();
+      expect(text).toContain(`${MEMORY_PROJECT_DIR_ENV} не задан`);
+      expect(text).toContain("canonical проекта рассчитан от cwd");
+      expect(text).toContain(sub);
+      expect(text).not.toContain("не совпадёт с плагином");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("неабсолютный env: предупреждение «не абсолютный путь»", async () => {
+    await rm(logFile(), { force: true });
+    logServerMemoryDirResolution("relative/path", "/elsewhere");
+    await flushLog();
+    const text = await Bun.file(logFile()).text();
+    expect(text).toContain(`${MEMORY_PROJECT_DIR_ENV} не абсолютный путь`);
+    expect(text).toContain("relative/path");
+  });
+
+  test("абсолютный env: строк диагностики резолва нет", async () => {
+    await rm(logFile(), { force: true });
+    logServerMemoryDirResolution("/abs/project", "/elsewhere");
+    await flushLog();
+    expect(await Bun.file(logFile()).exists()).toBe(false);
   });
 });

@@ -1,6 +1,22 @@
 import { describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 
-import { resolveMemoryRoot, resolveProjectMemoryDir } from "./paths";
+import {
+  canonicalizePath,
+  resolveMemoryRoot,
+  resolveProjectCanonical,
+  resolveProjectMemoryDir,
+} from "./paths";
 
 describe("resolveMemoryRoot", () => {
   test("XDG_DATA_HOME перенаправляет корень", () => {
@@ -79,5 +95,245 @@ describe("resolveProjectMemoryDir", () => {
     expect(resolveProjectMemoryDir(long, { XDG_DATA_HOME: "/tmp/xdg" })).toBe(
       `/tmp/xdg/opencode-memory/projects/${"a".repeat(48)}-bb47a225d2d90962/memory`,
     );
+  });
+});
+
+describe("canonicalizePath", () => {
+  test("симлинк → realpath", () => {
+    const raw = mkdtempSync(join(tmpdir(), "paths-canon-"));
+    const real = realpathSync(raw);
+    const link = join(dirname(raw), `paths-canon-link-${basename(raw)}`);
+    symlinkSync(raw, link);
+    try {
+      expect(canonicalizePath(link)).toBe(real);
+      expect(canonicalizePath(`${link}/`)).toBe(real);
+    } finally {
+      rmSync(link, { force: true });
+      rmSync(raw, { recursive: true, force: true });
+    }
+  });
+
+  test("хвостовой «/» и «./» схлопываются", () => {
+    const raw = mkdtempSync(join(tmpdir(), "paths-slash-"));
+    const real = realpathSync(raw);
+    try {
+      expect(canonicalizePath(`${raw}/`)).toBe(real);
+      expect(canonicalizePath(`${raw}/./`)).toBe(real);
+    } finally {
+      rmSync(raw, { recursive: true, force: true });
+    }
+    expect(canonicalizePath("/elsewhere/project/")).toBe("/elsewhere/project");
+    expect(canonicalizePath("/elsewhere/./project/")).toBe("/elsewhere/project");
+  });
+
+  test("несуществующий абсолютный путь → лексическая нормализация без исключения", () => {
+    expect(canonicalizePath("/elsewhere/a/../project/")).toBe("/elsewhere/project");
+  });
+
+  test("относительное значение возвращается как есть", () => {
+    expect(canonicalizePath("relative/path")).toBe("relative/path");
+    expect(canonicalizePath("relative/path/")).toBe("relative/path/");
+    expect(canonicalizePath("./relative")).toBe("./relative");
+  });
+});
+
+describe("resolveProjectCanonical", () => {
+  test("подкаталог с каталогом .git → корень", () => {
+    const root = mkdtempSync(join(tmpdir(), "paths-git-"));
+    try {
+      mkdirSync(join(root, ".git"));
+      const sub = join(root, "a", "b");
+      mkdirSync(sub, { recursive: true });
+      expect(resolveProjectCanonical(sub)).toBe(realpathSync(root));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("каталог .hg → корень", () => {
+    const root = mkdtempSync(join(tmpdir(), "paths-hg-"));
+    try {
+      mkdirSync(join(root, ".hg"));
+      const sub = join(root, "nested");
+      mkdirSync(sub);
+      expect(resolveProjectCanonical(sub)).toBe(realpathSync(root));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("вложенные репозитории → ближайший маркер", () => {
+    const outer = mkdtempSync(join(tmpdir(), "paths-nested-"));
+    try {
+      mkdirSync(join(outer, ".git"));
+      const inner = join(outer, "packages", "inner");
+      mkdirSync(inner, { recursive: true });
+      mkdirSync(join(inner, ".git"));
+      const sub = join(inner, "src");
+      mkdirSync(sub);
+      expect(resolveProjectCanonical(sub)).toBe(realpathSync(inner));
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
+  });
+
+  test("старт в корне → тот же canonical", () => {
+    const root = mkdtempSync(join(tmpdir(), "paths-root-"));
+    try {
+      mkdirSync(join(root, ".git"));
+      expect(resolveProjectCanonical(root)).toBe(realpathSync(root));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("симлинк на репозиторий и его подкаталог → realpath корня", () => {
+    const root = mkdtempSync(join(tmpdir(), "paths-sym-"));
+    const real = realpathSync(root);
+    const link = join(dirname(root), `paths-sym-link-${basename(root)}`);
+    try {
+      mkdirSync(join(root, ".git"));
+      mkdirSync(join(root, "sub"));
+      symlinkSync(root, link);
+      expect(resolveProjectCanonical(link)).toBe(real);
+      expect(resolveProjectCanonical(join(link, "sub"))).toBe(real);
+    } finally {
+      rmSync(link, { force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("симлинк из репозитория A внутрь репозитория B → корень B (как у хоста)", () => {
+    const base = mkdtempSync(join(tmpdir(), "paths-sym-cross-"));
+    try {
+      const repoA = join(base, "repo-a");
+      const repoB = join(base, "repo-b");
+      mkdirSync(join(repoA, ".git"), { recursive: true });
+      mkdirSync(join(repoA, "tools"));
+      mkdirSync(join(repoB, ".git"), { recursive: true });
+      mkdirSync(join(repoB, "pkg", "sub"), { recursive: true });
+      symlinkSync(join(repoB, "pkg"), join(repoA, "tools", "link"));
+      const viaLink = join(repoA, "tools", "link");
+      expect(resolveProjectCanonical(viaLink)).toBe(realpathSync(repoB));
+      expect(resolveProjectCanonical(join(viaLink, "sub"))).toBe(realpathSync(repoB));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("без маркера → сам каталог (включая подкаталог без VCS)", () => {
+    const root = mkdtempSync(join(tmpdir(), "paths-novcs-"));
+    try {
+      const sub = join(root, "sub");
+      mkdirSync(sub);
+      expect(resolveProjectCanonical(root)).toBe(realpathSync(root));
+      expect(resolveProjectCanonical(sub)).toBe(realpathSync(sub));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("несуществующий /elsewhere/project/ → лексическая нормализация", () => {
+    expect(resolveProjectCanonical("/elsewhere/project/")).toBe("/elsewhere/project");
+    expect(resolveProjectCanonical("/elsewhere/./project/")).toBe("/elsewhere/project");
+  });
+
+  test("корень ФС «/» → «/»", () => {
+    expect(resolveProjectCanonical("/")).toBe("/");
+  });
+});
+
+describe("resolveProjectCanonical: .git-файл", () => {
+  test("связанный worktree с абсолютным gitdir → canonical главного worktree", () => {
+    const base = mkdtempSync(join(tmpdir(), "paths-wt-abs-"));
+    try {
+      const main = join(base, "main");
+      const wtGitdir = join(main, ".git", "worktrees", "feat");
+      mkdirSync(wtGitdir, { recursive: true });
+      const wt = join(base, "wt");
+      const wtSub = join(wt, "src");
+      mkdirSync(wtSub, { recursive: true });
+      writeFileSync(join(wt, ".git"), `gitdir: ${wtGitdir}\n`);
+      expect(resolveProjectCanonical(wt)).toBe(realpathSync(main));
+      expect(resolveProjectCanonical(wtSub)).toBe(realpathSync(main));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("связанный worktree с относительным gitdir → canonical главного worktree", () => {
+    const base = mkdtempSync(join(tmpdir(), "paths-wt-rel-"));
+    try {
+      const main = join(base, "main");
+      const wtGitdir = join(main, ".git", "worktrees", "wt-1");
+      mkdirSync(wtGitdir, { recursive: true });
+      const wt = join(base, "wt");
+      const wtSub = join(wt, "nested");
+      mkdirSync(wtSub, { recursive: true });
+      writeFileSync(join(wt, ".git"), "gitdir: ../main/.git/worktrees/wt-1\n");
+      expect(resolveProjectCanonical(wt)).toBe(realpathSync(main));
+      expect(resolveProjectCanonical(wtSub)).toBe(realpathSync(main));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("сабмодуль gitdir: ../.git/modules/<имя> → каталог маркера", () => {
+    const base = mkdtempSync(join(tmpdir(), "paths-submod-"));
+    try {
+      mkdirSync(join(base, ".git", "modules", "sub"), { recursive: true });
+      const sub = join(base, "sub");
+      const subNested = join(sub, "lib");
+      mkdirSync(subNested, { recursive: true });
+      writeFileSync(join(sub, ".git"), "gitdir: ../.git/modules/sub\n");
+      expect(resolveProjectCanonical(sub)).toBe(realpathSync(sub));
+      expect(resolveProjectCanonical(subNested)).toBe(realpathSync(sub));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("репозиторий без главного worktree: gitdir: <X>.git/worktrees/<имя> → каталог маркера", () => {
+    const base = mkdtempSync(join(tmpdir(), "paths-bare-wt-"));
+    try {
+      const bareGitdir = join(base, "repo.git", "worktrees", "wt-1");
+      mkdirSync(bareGitdir, { recursive: true });
+      const wt = join(base, "wt");
+      mkdirSync(wt);
+      writeFileSync(join(wt, ".git"), `gitdir: ${bareGitdir}\n`);
+      expect(resolveProjectCanonical(wt)).toBe(realpathSync(wt));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("файл .git без gitdir: или с пустым путём → каталог маркера", () => {
+    const base = mkdtempSync(join(tmpdir(), "paths-bad-gitfile-"));
+    try {
+      const noPrefix = join(base, "no-prefix");
+      const emptyPath = join(base, "empty-path");
+      mkdirSync(noPrefix);
+      mkdirSync(emptyPath);
+      writeFileSync(join(noPrefix, ".git"), "not a gitdir line\n");
+      writeFileSync(join(emptyPath, ".git"), "gitdir:   \n");
+      expect(resolveProjectCanonical(noPrefix)).toBe(realpathSync(noPrefix));
+      expect(resolveProjectCanonical(emptyPath)).toBe(realpathSync(emptyPath));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("нечитаемый файл .git → каталог маркера (без исключения)", () => {
+    const base = mkdtempSync(join(tmpdir(), "paths-unread-gitfile-"));
+    const locked = join(base, "locked");
+    try {
+      mkdirSync(locked);
+      writeFileSync(join(locked, ".git"), "gitdir: /elsewhere/main/.git/worktrees/feat\n");
+      chmodSync(join(locked, ".git"), 0o000);
+      expect(resolveProjectCanonical(locked)).toBe(realpathSync(locked));
+    } finally {
+      chmodSync(join(locked, ".git"), 0o644);
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
