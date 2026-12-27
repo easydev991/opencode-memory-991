@@ -128,7 +128,11 @@ export interface CommandDomain {
 }
 
 export interface PluginContext {
-  location: { project: { canonical: string } };
+  location: {
+    /** Ключ инстанса, различает worktree одной репы. */
+    directory?: string;
+    project: { canonical: string };
+  };
   tool: ToolDomain;
   session: SessionDomain;
   event: EventDomain;
@@ -856,7 +860,7 @@ interface GuardedInstance {
   dispose(): Promise<void> | void;
 }
 
-/** Ключ guard'а двойной регистрации: hot-reload перезаписывает слот, диспозя прежний инстанс. */
+/** Guard хранит по инстансу на локацию: desktop-хост держит один серверный процесс на все проекты и создаёт по инстансу на каталог. */
 const INSTANCE_GUARD = Symbol.for("opencode-memory-991.instance");
 
 /** Имена навыков плагина: источник для строки-объявления в секции правил (design D1) и COMMAND_TEMPLATES; SKILL_RESOURCES пути захардкоживает, имена зарегистрированных навыков берутся из frontmatter ресурсов. */
@@ -1076,8 +1080,25 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
     });
   };
 
-  // Guard двойной регистрации (hot-reload): диспозим предыдущий инстанс до регистрации.
-  const previousInstance = guardHost[INSTANCE_GUARD] as GuardedInstance | undefined;
+  // Guard двойной регистрации (hot-reload) по локации: диспозим предыдущий инстанс
+  // этой локации до регистраций.
+  const instanceKey = context.location.directory || context.location.project.canonical;
+  let guardMap = guardHost[INSTANCE_GUARD] as Map<string, GuardedInstance> | undefined;
+  if (!(guardMap instanceof Map)) {
+    // Слот старого формата (GuardedInstance до ключа по локации) оставила копия модуля
+    // от hot-reload без рестарта хоста: диспозим её как прежний инстанс и заменяем Map'ом.
+    const stale = guardHost[INSTANCE_GUARD] as GuardedInstance | undefined;
+    if (stale) {
+      try {
+        await stale.dispose();
+      } catch (error) {
+        warn("cleanup previous instance", error);
+      }
+    }
+    guardMap = new Map<string, GuardedInstance>();
+    guardHost[INSTANCE_GUARD] = guardMap;
+  }
+  const previousInstance = guardMap.get(instanceKey);
   if (previousInstance) {
     try {
       await previousInstance.dispose();
@@ -1186,7 +1207,7 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
   const cleanup = async (): Promise<void> => {
     if (stopped) return;
     stopped = true;
-    if (guardHost[INSTANCE_GUARD] === instanceGuard) guardHost[INSTANCE_GUARD] = undefined;
+    if (guardMap.get(instanceKey) === instanceGuard) guardMap.delete(instanceKey);
     await Promise.allSettled(registrations.splice(0).map((registration) => registration.dispose()));
     // Итератор событий освобождаем fire-and-forget: await может не вернуться, пока
     // итератор припаркован в ожидании следующего события (моки, потоки без interruptible return).
@@ -1200,7 +1221,7 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
   };
 
   const instanceGuard: GuardedInstance = { dispose: cleanup };
-  guardHost[INSTANCE_GUARD] = instanceGuard;
+  guardMap.set(instanceKey, instanceGuard);
 
   return cleanup;
 }

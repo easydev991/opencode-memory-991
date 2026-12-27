@@ -268,3 +268,137 @@ describe("plugin: контракт регистрации навыков", () =>
     }
   });
 });
+
+// Контракт guard'а по локации (tasks 1.1–1.3): ключ инстанса — location.directory ??
+// location.project.canonical. Setup в другой локации не диспозит предыдущий инстанс,
+// в той же — диспозит (hot-reload). location задаётся целиком до setup: createSkillContext
+// даёт уникальный canonical, directory — просто строка-ключ, файловая система её не читает.
+
+describe("plugin: контракт guard'а по локации", () => {
+  test("setup в другой локации не диспозит предыдущий инстанс", async () => {
+    const a = createSkillContext();
+    const b = createSkillContext();
+    // Локация через const: у PluginContext.location поле directory появится в задаче 2.1,
+    // а структурная типизация пропускает лишние свойства только у переменных, не литералов.
+    const locationA = {
+      directory: "guard-dir-first",
+      project: { canonical: "guard-canonical-first" },
+    };
+    const locationB = {
+      directory: "guard-dir-second",
+      project: { canonical: "guard-canonical-second" },
+    };
+    a.context.location = locationA;
+    b.context.location = locationB;
+    const cleanupA = await setupWithNativeTools(a.context);
+    let cleanupB: (() => Promise<void>) | undefined;
+    try {
+      cleanupB = await setupWithNativeTools(b.context);
+      expect(a.skill.disposed).toBe(false);
+      expect(b.skill.disposed).toBe(false);
+      await cleanupA();
+      expect(a.skill.disposed).toBe(true);
+      expect(b.skill.disposed).toBe(false);
+      // Удаление записи по ключу-локации (design Decision 2), не по canonical.
+      const guardHost = globalThis as unknown as Record<symbol, unknown>;
+      const guardMap = guardHost[Symbol.for("opencode-memory-991.instance")] as Map<
+        string,
+        unknown
+      >;
+      expect(guardMap.has("guard-dir-first")).toBe(false);
+    } finally {
+      await cleanupA();
+      if (cleanupB) await cleanupB();
+    }
+  });
+
+  test("worktree одной репы независимы", async () => {
+    const a = createSkillContext();
+    const b = createSkillContext();
+    const locationA = {
+      directory: "guard-dir-first",
+      project: { canonical: "guard-canonical-shared" },
+    };
+    const locationB = {
+      directory: "guard-dir-second",
+      project: { canonical: "guard-canonical-shared" },
+    };
+    a.context.location = locationA;
+    b.context.location = locationB;
+    const cleanupA = await setupWithNativeTools(a.context);
+    let cleanupB: (() => Promise<void>) | undefined;
+    try {
+      cleanupB = await setupWithNativeTools(b.context);
+      expect(a.skill.disposed).toBe(false);
+      expect(b.skill.disposed).toBe(false);
+    } finally {
+      await cleanupA();
+      if (cleanupB) await cleanupB();
+    }
+  });
+
+  test("hot-reload в той же локации диспозит предыдущий инстанс, другие локации не затронуты", async () => {
+    const a = createSkillContext();
+    const b = createSkillContext();
+    const c = createSkillContext();
+    const locationA = {
+      directory: "guard-dir-same",
+      project: { canonical: "guard-canonical-same" },
+    };
+    const locationB = {
+      directory: "guard-dir-same",
+      project: { canonical: "guard-canonical-same" },
+    };
+    const locationC = {
+      directory: "guard-dir-third",
+      project: { canonical: "guard-canonical-third" },
+    };
+    a.context.location = locationA;
+    b.context.location = locationB;
+    c.context.location = locationC;
+    await setupWithNativeTools(a.context);
+    const cleanupC = await setupWithNativeTools(c.context);
+    let cleanupB: (() => Promise<void>) | undefined;
+    try {
+      cleanupB = await setupWithNativeTools(b.context);
+      expect(a.skill.disposed).toBe(true);
+      expect(c.skill.disposed).toBe(false);
+    } finally {
+      if (cleanupB) await cleanupB();
+      await cleanupC();
+    }
+  });
+
+  test("слот старого формата (GuardedInstance вместо Map) диспозится, setup не падает", async () => {
+    const guardHost = globalThis as unknown as Record<symbol, unknown>;
+    const slot = Symbol.for("opencode-memory-991.instance");
+    const stale = {
+      disposed: false,
+      dispose: async () => {
+        stale.disposed = true;
+      },
+    };
+    guardHost[slot] = stale;
+    const a = createSkillContext();
+    const b = createSkillContext();
+    const location = {
+      directory: "guard-dir-stale-slot",
+      project: { canonical: "guard-canonical-stale-slot" },
+    };
+    a.context.location = location;
+    b.context.location = location;
+    const cleanupA = await setupWithNativeTools(a.context);
+    let cleanupB: (() => Promise<void>) | undefined;
+    try {
+      expect(stale.disposed).toBe(true);
+      expect(guardHost[slot] instanceof Map).toBe(true);
+      // Map после замены живой: hot-reload той же локации диспозит первый инстанс.
+      cleanupB = await setupWithNativeTools(b.context);
+      expect(a.skill.disposed).toBe(true);
+      expect(b.skill.disposed).toBe(false);
+    } finally {
+      await cleanupA();
+      if (cleanupB) await cleanupB();
+    }
+  });
+});

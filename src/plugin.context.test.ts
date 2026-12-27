@@ -62,9 +62,10 @@ interface TestPlugin {
 
 async function createTestPlugin(
   wrapEvent?: (feed: EventFeed) => PluginContext["event"],
+  canonicalOverride?: string,
 ): Promise<TestPlugin> {
   uniqueCounter += 1;
-  const canonical = `plugin-context-test-project-${uniqueCounter}`;
+  const canonical = canonicalOverride ?? `plugin-context-test-project-${uniqueCounter}`;
   const added: MemoryTool[] = [];
   const hooks = new Map<string, (input: SessionContextInput) => Promise<void> | void>();
   const sessionInfo = new Map<string, { parentID?: string }>();
@@ -400,9 +401,12 @@ describe("plugin: context-хук", () => {
     expect(memoryParts(input)).toEqual([]);
   });
 
-  test("guard двойной регистрации: новый setup диспозит предыдущий инстанс", async () => {
-    const first = await createTestPlugin();
-    const second = await createTestPlugin();
+  test("guard двойной регистрации: повторный setup той же локации диспозит предыдущий инстанс", async () => {
+    // Моки без directory: ключ guard'а — фолбэк canonical, одинаковый canonical = одна
+    // локация (hot-reload); разные локации guard больше не пересекает — это тесты группы 1.
+    const sameCanonical = "plugin-context-guard-same-location";
+    const first = await createTestPlugin(undefined, sameCanonical);
+    const second = await createTestPlugin(undefined, sameCanonical);
 
     const stoppedInput = createContextInput("sess-g", "m1");
     await callContext(first, stoppedInput);
