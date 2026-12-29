@@ -83,9 +83,16 @@ export async function withFileLock<T>(
         await writeLockInfo(handle, token);
         // Подтверждение владения: гонка двух эксклюзивных созданий (наблюдалась на
         // Windows/Bun 1.5) оставляет один файл с записью последнего writer'а. Чужой
-        // токен — захват не наш: короткая пауза, наконец закроет хендл и не тронет
-        // файл (removeOwnLock увидит чужой токен), следующая итерация попробует снова.
-        if (!(await readFile(lockPath, "utf8")).includes(token)) {
+        // токен — захват не наш. ENOENT — настоящий владелец уже закончил и снял файл
+        // между нашим созданием и чтением: тоже не наш. Оба случая — короткая пауза,
+        // наконец закроет хендл и не тронет чужой файл, следующая итерация снова.
+        let own = false;
+        try {
+          own = (await readFile(lockPath, "utf8")).includes(token);
+        } catch {
+          own = false;
+        }
+        if (!own) {
           await new Promise((resolve) => setTimeout(resolve, 25));
           continue;
         }
@@ -113,9 +120,14 @@ export async function withFileLock<T>(
         try {
           await rename(lockPath, stalePath);
         } catch (renameError) {
-          // Лок уже снят держателем или перехвачен другим процессом — обычная
-          // повторная попытка open(wx) на следующей итерации.
-          if ((renameError as NodeJS.ErrnoException).code === "ENOENT") continue;
+          // Лок уже снят держателем (ENOENT), удерживается сканером/чужим хендлом
+          // (Windows: EPERM/EBUSY на rename открытого файла) или перехвачен другим
+          // процессом — пауза и повторная попытка на следующей итерации цикла.
+          const renameCode = (renameError as NodeJS.ErrnoException).code;
+          if (renameCode === "ENOENT" || renameCode === "EPERM" || renameCode === "EBUSY") {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            continue;
+          }
           throw renameError;
         }
         await rm(stalePath, { force: true }).catch(() => undefined);
