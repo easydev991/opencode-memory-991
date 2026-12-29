@@ -32,8 +32,8 @@ async function isLockStale(lockPath: string, now = Date.now()): Promise<boolean>
   }
 }
 
-async function writeLockInfo(handle: FileHandle): Promise<void> {
-  const content = `${process.pid}\n${Date.now()}\n`;
+async function writeLockInfo(handle: FileHandle, token: string): Promise<void> {
+  const content = `${process.pid}\n${Date.now()}\n${token}\n`;
   await handle.truncate(0);
   await handle.write(content, 0, "utf8");
 }
@@ -41,13 +41,15 @@ async function writeLockInfo(handle: FileHandle): Promise<void> {
 /**
  * Удаление лока в finally только если он всё ещё наш: после stale-перехвата (isLockStale)
  * лок может принадлежать новому держателю — безусловный rm удалил бы чужой лок и впустил
- * бы третий процесс в критическую секцию параллельно со вторым. Чужой pid или ошибка чтения
- * — лок не трогаем: зависший наш лок позже снимет stale-логика (LOCK_STALE_MS).
+ * бы третий процесс в критическую секцию параллельно со вторым. Совпадение — pid И токен
+ * захвата: у параллельных захватов одного процесса pid общий, различает только токен.
+ * Чужой pid/токен или ошибка чтения — лок не трогаем: зависший наш лок позже снимет
+ * stale-логика (LOCK_STALE_MS).
  */
-async function removeOwnLock(lockPath: string): Promise<void> {
+async function removeOwnLock(lockPath: string, token: string): Promise<void> {
   try {
-    const [pidText] = (await readFile(lockPath, "utf8")).split("\n");
-    if (Number(pidText) !== process.pid) return;
+    const [pidText, , lockToken] = (await readFile(lockPath, "utf8")).split("\n");
+    if (Number(pidText) !== process.pid || lockToken !== token) return;
   } catch {
     return;
   }
@@ -63,6 +65,7 @@ export async function withFileLock<T>(
   const lockPath = `${path}.lock`;
   await mkdir(dirname(path), { recursive: true });
   const started = Date.now();
+  const token = randomUUID();
 
   while (true) {
     try {
@@ -72,23 +75,34 @@ export async function withFileLock<T>(
       const queueHeartbeat = (): void => {
         heartbeatWrite = heartbeatWrite
           .catch(() => undefined)
-          .then(() => writeLockInfo(handle))
+          .then(() => writeLockInfo(handle, token))
           .catch(() => undefined);
       };
 
       try {
-        await writeLockInfo(handle);
+        await writeLockInfo(handle, token);
+        // Подтверждение владения: гонка двух эксклюзивных созданий (наблюдалась на
+        // Windows/Bun 1.5) оставляет один файл с записью последнего writer'а. Чужой
+        // токен — захват не наш: короткая пауза, наконец закроет хендл и не тронет
+        // файл (removeOwnLock увидит чужой токен), следующая итерация попробует снова.
+        if (!(await readFile(lockPath, "utf8")).includes(token)) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          continue;
+        }
         heartbeat = setInterval(queueHeartbeat, LOCK_HEARTBEAT_MS);
         return await fn();
       } finally {
         if (heartbeat) clearInterval(heartbeat);
         await heartbeatWrite.catch(() => undefined);
         await handle.close();
-        await removeOwnLock(lockPath);
+        await removeOwnLock(lockPath, token);
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "EEXIST") throw error;
+      // Windows при чужом хендле на эксклюзивном open даёт EPERM, а не EEXIST, — это тот же
+      // «лок занят», ждём наравне с EEXIST. existsSync-проверка здесь не годится: файл может
+      // быть ещё не виден после EPERM чужого создания (гонка), ретрай без условий.
+      if (code !== "EEXIST" && code !== "EPERM") throw error;
 
       if (await isLockStale(lockPath)) {
         // Атомарный перехват stale-лока: rename успешен ровно у одного из нескольких

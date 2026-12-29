@@ -448,6 +448,8 @@ describe("fixMemoryDir: нормализация frontmatter", () => {
     }
   });
 
+  // Таймаут 30с против капа bun 5с: ожидание EPERM/EEXIST-ретрая лока на Windows-раннере
+  // может занять до LOCK_WAIT_TIMEOUT_MS (5с) — кап теста маскирует реальный вердикт.
   test("сначала запись, затем rename: упавший rename оставляет карантин нормализованным", async () => {
     const dir = await makeMemoryDir("ocm-health-fix-quarantine-order-");
     try {
@@ -455,14 +457,15 @@ describe("fixMemoryDir: нормализация frontmatter", () => {
       await mkdir(join(dir, "login.md"));
       await writeRaw(dir, `login.md.corrupt-${QUARANTINE_SUFFIX}`, foldedReaderWithColon());
 
-      expect(fixMemoryDir(dir)).rejects.toThrow();
+      // Await обязателен: без него readFile читает карантин до нормализации в гонке с летящим promise.
+      await expect(fixMemoryDir(dir)).rejects.toThrow();
       expect(await readFile(join(dir, `login.md.corrupt-${QUARANTINE_SUFFIX}`), "utf8")).toBe(
         normalizedReader(),
       );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("несуществующий каталог: пустой результат, каталог не создаётся", async () => {
     const root = await makeMemoryDir("ocm-health-fix-missing-");
@@ -780,6 +783,8 @@ describe("CLI memory-health.ts: коды выхода и каталог", () => 
     }
   });
 
+  // Таймаут 30с против капа bun 5с: 201 запись + спавн CLI-child на Windows-раннере
+  // может легитимно выходить за дефолт (биение Defender/нагрузка раннера).
   test("reindex: обрезка по бюджету — код 0, «не попали» в отчёте, непомещённые видны в check", async () => {
     const dir = await makeMemoryDir("ocm-health-cli-reindex-truncate-");
     try {
@@ -790,6 +795,9 @@ describe("CLI memory-health.ts: коды выхода и каталог", () => 
           `mem-${i}`,
           `Память номер ${i}`,
           "project",
+          // Явные возрастающие mtime: реальное время записи на Linux даёт coarse-гранулярность,
+          // порядок «новейшие-первыми» и состав непоместившихся становятся недетерминированными.
+          new Date(1700000000000 + i),
         );
       }
       const result = await run("reindex", dir);
@@ -804,7 +812,7 @@ describe("CLI memory-health.ts: коды выхода и каталог", () => 
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("reindex: повреждённый файл перечислен в блоке карантина отчёта, код 0", async () => {
     const dir = await makeMemoryDir("ocm-health-cli-reindex-quarantine-");
@@ -854,22 +862,26 @@ describe("CLI memory-health.ts: коды выхода и каталог", () => 
     }
   });
 
-  test("ошибка выполнения (EACCES): код 2, человекочитаемо", async () => {
-    if (process.getuid?.() === 0) return; // root читает каталог и без прав
-    const dir = await makeMemoryDir("ocm-health-cli-eacces-");
-    try {
-      await chmod(dir, 0o000);
-      for (const mode of ["check", "fix"]) {
-        const result = await run(mode, dir);
-        expect(result.code).toBe(2);
-        expect(result.stderr).toContain("Ошибка выполнения: EACCES");
-        expect(result.stderr).not.toContain("    at ");
+  // На win32 chmod не отбирает право читать каталог (только бит записи) — EACCES не возникнет и CLI вернёт 0; кейс только для POSIX.
+  test.skipIf(process.platform === "win32")(
+    "ошибка выполнения (EACCES): код 2, человекочитаемо",
+    async () => {
+      if (process.getuid?.() === 0) return; // root читает каталог и без прав
+      const dir = await makeMemoryDir("ocm-health-cli-eacces-");
+      try {
+        await chmod(dir, 0o000);
+        for (const mode of ["check", "fix"]) {
+          const result = await run(mode, dir);
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain("Ошибка выполнения: EACCES");
+          expect(result.stderr).not.toContain("    at ");
+        }
+      } finally {
+        await chmod(dir, 0o700);
+        await rm(dir, { recursive: true, force: true });
       }
-    } finally {
-      await chmod(dir, 0o700);
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 });
 
 const QUARANTINE_RE = /\.corrupt-\d+-\d+-[0-9a-f-]+$/;

@@ -169,8 +169,9 @@ describe("plugin: контракт регистрации навыков", () =>
       // Абсолютный путь CLI-скрипта указывает на существующий файл.
       expect(existsSync(scriptPath)).toBe(true);
       for (const { resource, scriptRel } of SKILL_TEST_CASES) {
+        // Сепараторы нормализуем: на Windows путь регистрации с «\», а ресурс в тесте — с «/».
         const entry = skill.entries.find((candidate) =>
-          candidate.path.endsWith(resource.replace("../", "")),
+          candidate.path.replaceAll("\\", "/").endsWith(resource.replace("../", "")),
         );
         expect(entry).toBeDefined();
         // Ожидание строится от настоящего ресурса, не от констант реализации.

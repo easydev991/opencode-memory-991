@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-const WORKTREE_GITDIR_RE = /\/\.git\/worktrees\/[^/]+$/;
+const WORKTREE_GITDIR_RE = /[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/;
 
 export function resolveMemoryRoot(env: Record<string, string | undefined> = process.env): string {
   // Пустая строка XDG_DATA_HOME/HOME считается отсутствующей: иначе путь ушёл бы в корень ФС.
+  // Конкатенация, не join: POSIX-литеральные XDG/HOME («/home/u») остаются дословными,
+  // а смешанные сепараторы на Windows функциональны (ФС принимает оба варианта).
   const base = env.XDG_DATA_HOME || `${env.HOME || "~"}/.local/share`;
   return `${base}/opencode-memory`;
 }

@@ -1,0 +1,40 @@
+# CI: гоняет тот же гейт `bun run check` (biome + tsc + bun test), что и локальные
+# хуки pre-commit/pre-push, на каждый PR и push в main (ubuntu + windows).
+# macOS не включён: пул macOS-раннеров самый маленький, джобы стоят в очереди
+# часами; разработка ведётся на macOS локально, а платформенные различия
+# (разделители путей и т.п.) ловит windows-лег. Фолбэк «~» при незаданном HOME
+# закреплён как ожидаемое поведение тестом src/paths.test.ts:30-32 — зелёный CI
+# на Windows платформенные различия ловит, но запись в литеральный «~» не
+# доказывает.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      # Пин вместо latest: unpinned CI краснеет на релизе Bun, не связанном с изменениями
+      # кода (первый прогон на 1.5.0 поймал тест-гонку, замаскированную таймингом 1.4.4).
+      # Пин поднимаем руками вместе с проверкой сьюта на новой версии.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run check

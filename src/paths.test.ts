@@ -103,7 +103,7 @@ describe("canonicalizePath", () => {
     const raw = mkdtempSync(join(tmpdir(), "paths-canon-"));
     const real = realpathSync(raw);
     const link = join(dirname(raw), `paths-canon-link-${basename(raw)}`);
-    symlinkSync(raw, link);
+    symlinkSync(raw, link, "dir");
     try {
       expect(canonicalizePath(link)).toBe(real);
       expect(canonicalizePath(`${link}/`)).toBe(real);
@@ -122,13 +122,20 @@ describe("canonicalizePath", () => {
     } finally {
       rmSync(raw, { recursive: true, force: true });
     }
+  });
+
+  // На win32 path.resolve подставляет корень cwd/диск — POSIX-литерал недостижим; кейсы только для POSIX.
+  test.skipIf(process.platform === "win32")("POSIX-литералы схлопываются без исключения", () => {
     expect(canonicalizePath("/elsewhere/project/")).toBe("/elsewhere/project");
     expect(canonicalizePath("/elsewhere/./project/")).toBe("/elsewhere/project");
   });
 
-  test("несуществующий абсолютный путь → лексическая нормализация без исключения", () => {
-    expect(canonicalizePath("/elsewhere/a/../project/")).toBe("/elsewhere/project");
-  });
+  test.skipIf(process.platform === "win32")(
+    "несуществующий абсолютный путь → лексическая нормализация без исключения",
+    () => {
+      expect(canonicalizePath("/elsewhere/a/../project/")).toBe("/elsewhere/project");
+    },
+  );
 
   test("относительное значение возвращается как есть", () => {
     expect(canonicalizePath("relative/path")).toBe("relative/path");
@@ -194,7 +201,7 @@ describe("resolveProjectCanonical", () => {
     try {
       mkdirSync(join(root, ".git"));
       mkdirSync(join(root, "sub"));
-      symlinkSync(root, link);
+      symlinkSync(root, link, "dir");
       expect(resolveProjectCanonical(link)).toBe(real);
       expect(resolveProjectCanonical(join(link, "sub"))).toBe(real);
     } finally {
@@ -212,7 +219,7 @@ describe("resolveProjectCanonical", () => {
       mkdirSync(join(repoA, "tools"));
       mkdirSync(join(repoB, ".git"), { recursive: true });
       mkdirSync(join(repoB, "pkg", "sub"), { recursive: true });
-      symlinkSync(join(repoB, "pkg"), join(repoA, "tools", "link"));
+      symlinkSync(join(repoB, "pkg"), join(repoA, "tools", "link"), "dir");
       const viaLink = join(repoA, "tools", "link");
       expect(resolveProjectCanonical(viaLink)).toBe(realpathSync(repoB));
       expect(resolveProjectCanonical(join(viaLink, "sub"))).toBe(realpathSync(repoB));
@@ -233,12 +240,15 @@ describe("resolveProjectCanonical", () => {
     }
   });
 
-  test("несуществующий /elsewhere/project/ → лексическая нормализация", () => {
-    expect(resolveProjectCanonical("/elsewhere/project/")).toBe("/elsewhere/project");
-    expect(resolveProjectCanonical("/elsewhere/./project/")).toBe("/elsewhere/project");
-  });
+  test.skipIf(process.platform === "win32")(
+    "несуществующий /elsewhere/project/ → лексическая нормализация",
+    () => {
+      expect(resolveProjectCanonical("/elsewhere/project/")).toBe("/elsewhere/project");
+      expect(resolveProjectCanonical("/elsewhere/./project/")).toBe("/elsewhere/project");
+    },
+  );
 
-  test("корень ФС «/» → «/»", () => {
+  test.skipIf(process.platform === "win32")("корень ФС «/» → «/»", () => {
     expect(resolveProjectCanonical("/")).toBe("/");
   });
 });
@@ -323,17 +333,21 @@ describe("resolveProjectCanonical: .git-файл", () => {
     }
   });
 
-  test("нечитаемый файл .git → каталог маркера (без исключения)", () => {
-    const base = mkdtempSync(join(tmpdir(), "paths-unread-gitfile-"));
-    const locked = join(base, "locked");
-    try {
-      mkdirSync(locked);
-      writeFileSync(join(locked, ".git"), "gitdir: /elsewhere/main/.git/worktrees/feat\n");
-      chmodSync(join(locked, ".git"), 0o000);
-      expect(resolveProjectCanonical(locked)).toBe(realpathSync(locked));
-    } finally {
-      chmodSync(join(locked, ".git"), 0o644);
-      rmSync(base, { recursive: true, force: true });
-    }
-  });
+  // На win32 chmod не делает файл нечитаемым (только read-only) — gitdir прочитается и regex сработает; кейс только для POSIX.
+  test.skipIf(process.platform === "win32")(
+    "нечитаемый файл .git → каталог маркера (без исключения)",
+    () => {
+      const base = mkdtempSync(join(tmpdir(), "paths-unread-gitfile-"));
+      const locked = join(base, "locked");
+      try {
+        mkdirSync(locked);
+        writeFileSync(join(locked, ".git"), "gitdir: /elsewhere/main/.git/worktrees/feat\n");
+        chmodSync(join(locked, ".git"), 0o000);
+        expect(resolveProjectCanonical(locked)).toBe(realpathSync(locked));
+      } finally {
+        chmodSync(join(locked, ".git"), 0o644);
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
 });

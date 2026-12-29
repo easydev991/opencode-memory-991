@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { resolveProjectMemoryDir } from "./paths";
 import pluginDefault, {
   createSnapshotCache,
@@ -344,9 +344,9 @@ describe("plugin: context-хук", () => {
   test("fail-open: нечитаемое хранилище — сессия работает, инжекта нет, ошибка в логе", async () => {
     const handle = await createTestPlugin();
     try {
-      await rm(handle.memoryDir, { recursive: true, force: true });
-      await mkdir(dirname(handle.memoryDir), { recursive: true });
-      await writeFile(handle.memoryDir, "not a directory", "utf8");
+      // Нечитаемое хранилище — MEMORY.md как каталог: readFile даёт EISDIR на любой ОС.
+      // Ловушка «memoryDir — файл» не годится: Bun на Windows читает сквозь неё без ошибки.
+      await mkdir(join(handle.memoryDir, "MEMORY.md"), { recursive: true });
 
       const logged: string[] = [];
       const original = console.error;

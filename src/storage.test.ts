@@ -54,6 +54,21 @@ describe("storage: атомарная запись", () => {
 });
 
 describe("storage: локи", () => {
+  // Windows: сразу после выхода дочерних процессов антивирус/отложенное освобождение
+  // хендлов держит каталог — rm даёт EBUSY. Ретрай с паузой; после 4 попыток сдаёмся —
+  // каталог останется в $TMPDIR до системной чистки, зелень теста важнее клинапа.
+  async function rmTempBestEffort(root: string): Promise<void> {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        await rm(root, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+  }
+
   test("таймаут ожидания лока зафиксирован именованной константой 5000 мс", () => {
     expect(LOCK_WAIT_TIMEOUT_MS).toBe(5000);
   });
@@ -159,7 +174,7 @@ describe("storage: локи", () => {
       expect(final.count).toBe(100);
       expect(existsSync(`${path}.lock`)).toBe(false);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTempBestEffort(root);
     }
   }, 20_000);
 
@@ -192,7 +207,7 @@ describe("storage: локи", () => {
       expect(new Set(final.order)).toEqual(new Set(["child", "parent"]));
       expect(existsSync(`${path}.lock`)).toBe(false);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTempBestEffort(root);
     }
   }, 15_000);
 });

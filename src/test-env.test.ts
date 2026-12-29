@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 
 import { resolveMemoryRoot } from "./paths";
 
@@ -25,6 +25,7 @@ describe("изоляция XDG_DATA_HOME", () => {
 
   test("resolveMemoryRoot() без аргументов указывает внутрь изолированного каталога", () => {
     const xdg = requireIsolatedXdg();
-    expect(resolveMemoryRoot()).toBe(join(xdg, "opencode-memory"));
+    // Продукт конкатенирует дословно (не join): POSIX-литеральные XDG остаются без изменений.
+    expect(resolveMemoryRoot()).toBe(`${xdg}/opencode-memory`);
   });
 });

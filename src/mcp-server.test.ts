@@ -240,12 +240,20 @@ describe("mcp-server: резолв каталога (MEMORY_PROJECT_DIR)", () =>
       if (previous === undefined) delete process.env[MEMORY_PROJECT_DIR_ENV];
       else process.env[MEMORY_PROJECT_DIR_ENV] = previous;
     }
-    // Иначе canonical — cwd: тот же resolveProjectMemoryDir, что у плагина
-    // (env-рекорд явный, поэтому XDG-корень берётся из него же, не из process.env).
-    expect(resolveServerMemoryDir({}, "/elsewhere/project")).toBe(
-      resolveProjectMemoryDir("/elsewhere/project", {}),
-    );
   });
+
+  // POSIX-литеральный cwd не представим на Windows (path.resolve даёт «\elsewhere\project»
+  // с диском cwd) — кейс только для POSIX, как в paths.test.ts.
+  test.skipIf(process.platform === "win32")(
+    "без env canonical берётся из POSIX-литерального cwd",
+    () => {
+      // canonical — cwd: тот же resolveProjectMemoryDir, что у плагина
+      // (env-рекорд явный, поэтому XDG-корень берётся из него же, не из process.env).
+      expect(resolveServerMemoryDir({}, "/elsewhere/project")).toBe(
+        resolveProjectMemoryDir("/elsewhere/project", {}),
+      );
+    },
+  );
 
   test("формат каталога <slug>-<hash16>/memory совпадает с resolveProjectMemoryDir", () => {
     uniqueCounter += 1;
@@ -264,7 +272,7 @@ describe("mcp-server: резолв каталога (MEMORY_PROJECT_DIR)", () =>
     const raw = mkdtempSync(join(tmpdir(), "mcp-canonical-"));
     const real = realpathSync(raw);
     const link = join(dirname(raw), `mcp-link-${basename(raw)}`);
-    symlinkSync(raw, link);
+    symlinkSync(raw, link, "dir");
     try {
       const env = { [MEMORY_PROJECT_DIR_ENV]: `${link}/` };
       expect(resolveServerMemoryDir(env, "/elsewhere")).toBe(resolveProjectMemoryDir(real, env));

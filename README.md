@@ -1,5 +1,8 @@
 # ocm991
 
+[![CI](https://github.com/easydev991/opencode-memory-991/actions/workflows/ci.yml/badge.svg)](https://github.com/easydev991/opencode-memory-991/actions/workflows/ci.yml)
+[![opencode](https://img.shields.io/badge/opencode-2.x%2B-blue)](https://opencode.ai)
+
 Локальный плагин памяти для [opencode](https://opencode.ai): даёт агенту долговременную память проекта — факты, предпочтения и решения, накопленные в прошлых сессиях, автоматически попадают в контекст новых сессий, а модель может сохранять новое через инструменты `memory_save` / `memory_list`.
 
 Идея агентской памяти не нова — есть несколько похожих систем. Этот плагин отличается от аналогов тем, что:

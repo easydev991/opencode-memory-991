@@ -27,5 +27,27 @@
     "rules": {
       "preset": "recommended"
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["src/**", "!src/plugin.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@opencode/**"],
+                    "message": "SDK-импорты только в src/plugin.ts"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }
