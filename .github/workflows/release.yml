@@ -1,0 +1,79 @@
+# Публикация ocm991 в npm через trusted publishing (OIDC, без npm-токена в
+# секретах): пуш семвер-тега `X.Y.Z` (в репо теги без префикса v) запускает
+# публикацию, довыпуск упавшего релиза — ручной запуск workflow с именем
+# существующего тега. Право публикации доказывается OIDC-токеном раннера
+# (id-token: write) и настройкой trusted publisher в вебе npm (репозиторий +
+# точное имя этого файла). Повторный ран существующей версии публикует
+# повторно безопасно: guard пропускает уже опубликованную версию.
+name: Release
+
+on:
+  push:
+    tags: ["*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Существующий тег для довыпуска (например 0.4.5)"
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      # Пин как в ci.yml: unpinned CI краснеет на релизе Bun не по вине кода.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      # Guard версии: package.json должен совпадать с тегом (input при
+      # довыпуске, тег события при пуше). SERVER_VERSION дополнительно
+      # сверяется с package.json тестом внутри bun run check.
+      - name: Guard версии
+        # Тег через env, не интерполяцией в скрипт: инжект из input ломал бы
+        # джобу с id-token: write (script injection по гайду GitHub).
+        env:
+          EXPECTED_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="$(bun -p 'require("./package.json").version')"
+          if [ "$VERSION" != "$EXPECTED_TAG" ]; then
+            echo "::error::package.json ($VERSION) не совпадает с тегом ($EXPECTED_TAG)"
+            exit 1
+          fi
+      # Guard «уже опубликовано»: пропагация реестра/повторный ран не должны
+      # переиздавать версию (npm publish поверх существующей упал бы с E409).
+      - id: registry
+        name: Guard «уже опубликовано»
+        run: |
+          VERSION="$(bun -p 'require("./package.json").version')"
+          if npm view "ocm991@$VERSION" version >/dev/null 2>&1; then
+            echo "ocm991@$VERSION уже опубликована — публикация будет пропущена"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+      # Без cache: lockfile у bun, npm-cache ключ брать неоткуда.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+      # Trusted publishing требует npm 11.5.1+. Пин точной версией как bun в
+      # ci.yml: релизные инструменты не должны краснеть от чужого апдейта npm;
+      # пин поднимаем руками.
+      - run: npm install -g npm@11.5.1
+      # Пакет unscoped — public по умолчанию, явный access не нужен.
+      - name: Публикация
+        # Гейт гоняет prepublishOnly внутри publish: отдельный шаг bun run
+        # check дублировал бы его на каждом релизе.
+        if: steps.registry.outputs.published == 'false'
+        run: npm publish --provenance
