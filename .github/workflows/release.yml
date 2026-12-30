@@ -135,6 +135,7 @@ jobs:
           } > "$NOTES"
           PREV_TAG="$(git describe --abbrev=0 --tags 'HEAD^' 2>/dev/null || true)"
           if [ -n "$PREV_TAG" ]; then
+            echo "" >> "$NOTES"
             echo "**Все изменения:** https://github.com/$GITHUB_REPOSITORY/compare/$PREV_TAG...$TAG" >> "$NOTES"
           fi
       - name: Публикация GitHub Release
