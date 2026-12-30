@@ -27,6 +27,11 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-24.04
+    # environment создаёт deployment-запись: раздел Deployments в сайдбаре
+    # репо появляется только при её наличии и ведёт на страницу пакета npm.
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/ocm991
     steps:
       - uses: actions/checkout@v7
         with:
