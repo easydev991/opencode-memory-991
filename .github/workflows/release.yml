@@ -4,7 +4,10 @@
 # существующего тега. Право публикации доказывается OIDC-токеном раннера
 # (id-token: write) и настройкой trusted publisher в вебе npm (репозиторий +
 # точное имя этого файла). Повторный ран существующей версии публикует
-# повторно безопасно: guard пропускает уже опубликованную версию.
+# повторно безопасно: guard пропускает уже опубликованную версию. После
+# npm-публикации тот же workflow создаёт GitHub Release: заметки — буллеты
+# из тела релизного коммита, заголовок «Что нового» и compare-URL дописывает
+# workflow; существующий релиз не пересоздаётся.
 name: Release
 
 on:
@@ -16,8 +19,11 @@ on:
         description: "Существующий тег для довыпуска (например 0.4.5)"
         required: true
 
+# contents: write — создание GitHub Release. Блок только на workflow-level:
+# job-level блок переопределил бы его целиком и стёр id-token: write,
+# сломав trusted publishing.
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 concurrency:
@@ -36,6 +42,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
+          # Полная история: git describe ищет предыдущий тег по родителю
+          # текущего, дефолтный shallow-клон теги не догружает.
+          fetch-depth: 0
       # Пин как в ci.yml: unpinned CI краснеет на релизе Bun не по вине кода.
       - uses: oven-sh/setup-bun@v2
         with:
@@ -82,3 +91,55 @@ jobs:
         # check дублировал бы его на каждом релизе.
         if: steps.registry.outputs.published == 'false'
         run: npm publish --provenance
+      # Шаги GitHub Release ниже не смотрят на steps.registry.outputs.published:
+      # если пакет уже опубликован (повторный ран), а релиза ещё нет, релиз
+      # всё равно создаётся — довыпуск релиза без перевыпуска пакета.
+      # Guard «релиз уже существует»: повторный ран не пересоздаёт релиз.
+      # Черновик релиза не считается «существует»: gh видит черновики, и молчаливый
+      # пропуск оставил бы ран зелёным без опубликованного релиза — падаем громко.
+      - id: ghrelease
+        name: Guard «релиз уже существует»
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          # Без токена gh на раннере не аутентифицирован (как у шага ниже).
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if IS_DRAFT="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$IS_DRAFT" = "true" ]; then
+              echo "::error::Release $TAG существует как черновик — опубликуйте или удалите его"
+              exit 1
+            fi
+            echo "Release $TAG уже существует — создание будет пропущено"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      # Заметки: только буллет-строки из тела релизного коммита («- » или
+      # «* » — маркеры равнозначны), служебные строки тела в релиз не утекают.
+      # Заголовок «Что нового» и compare-URL дописывает workflow целиком.
+      - name: Сборка заметок релиза
+        if: steps.ghrelease.outputs.exists == 'false'
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          BULLETS="$(git log -1 --format=%b | grep -E '^[-*] ' || true)"
+          if [ -z "$BULLETS" ]; then
+            echo "::error::В теле релизного коммита $TAG нет буллет-строк («- » или «* ») — заметки релиза не согласованы"
+            exit 1
+          fi
+          # RUNNER_TEMP живёт до конца джобы — файл переживёт следующий шаг.
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "**Что нового:**"
+            echo "$BULLETS"
+          } > "$NOTES"
+          PREV_TAG="$(git describe --abbrev=0 --tags 'HEAD^' 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ]; then
+            echo "**Все изменения:** https://github.com/$GITHUB_REPOSITORY/compare/$PREV_TAG...$TAG" >> "$NOTES"
+          fi
+      - name: Публикация GitHub Release
+        if: steps.ghrelease.outputs.exists == 'false'
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
