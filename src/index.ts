@@ -198,7 +198,8 @@ function cutToCharBudget(lines: string[], available: number): string[] {
   return cut.slice(0, lastNewline).split("\n");
 }
 
-function contentLength(lines: string[]): number {
+/** Единая метрика символов по строкам-записям: адмиссия rebuildIndex и гейт прямой записи. */
+export function contentLength(lines: string[]): number {
   // Длина финального контента: строки, «\n» между ними и финальный «\n».
   return lines.reduce((sum, line) => sum + line.length, 0) + lines.length;
 }

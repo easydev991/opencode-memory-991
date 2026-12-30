@@ -20,8 +20,9 @@ import {
   serializeFrontmatter,
 } from "./frontmatter";
 import { dropTrailingHighSurrogate, MEMORY_INDEX_FILE_NAME, rebuildMemoryIndex } from "./index";
-import { logMemory } from "./log";
-import { resolveProjectMemoryDir } from "./paths";
+import { createIndexGuardHook } from "./index-guard";
+import { errorText, logMemory } from "./log";
+import { resolveMemoryRoot, resolveProjectMemoryDir } from "./paths";
 import { redactCredentials } from "./redaction";
 import { atomicWriteText, LOCK_WAIT_TIMEOUT_MS, withFileLock } from "./storage";
 
@@ -81,6 +82,16 @@ export interface ToolEditor {
 
 export interface ToolDomain {
   transform(apply: (editor: ToolEditor) => void): Promise<Registration> | Registration;
+  /**
+   * Опционально: хук до вызова тула (design D7) — старые версии хоста без метода
+   * деградируют без сбоя. Reject колбэка отменяет вызов тула (единственный
+   * failure-канал домена, design D1), resolve — allow: гейт индекса (D3–D6)
+   * отклоняет запись MEMORY.md ошибкой-подсказкой.
+   */
+  hook?(
+    name: "execute.before",
+    handler: (event: { tool: string; input: unknown }) => Promise<void>,
+  ): Promise<Registration> | Registration;
 }
 
 /** Навык для inline-регистрации: content — тело SKILL.md, файл на диске хосту не нужен. */
@@ -228,6 +239,13 @@ export const LOCK_TIMEOUT_MS_ENV = "MEMORY_LOCK_TIMEOUT_MS";
  * (откат для plugin-конфигурации). Context-инжект и навыки от флага не зависят.
  */
 export const NATIVE_TOOLS_ENV = "OCM991_NATIVE_TOOLS";
+
+/**
+ * Эскейп-хэтч гейта прямой записи MEMORY.md (design D6): значение строго "1" снимает
+ * регистрацию tool-хука execute.before в setup — записи идут без проверки. На остальные
+ * регистрации (тулы, context-хук, навыки, команды) флаг не влияет.
+ */
+export const GUARD_DISABLED_ENV = "OCM991_GUARD_DISABLED";
 
 /**
  * Мягкий лимит размера текста памяти (символы): перелимит сохраняется с пометкой
@@ -747,10 +765,6 @@ export function createSnapshotCache(limit: number): SnapshotCache {
   };
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function createSessionState(): SessionState {
   return {
     generation: 0,
@@ -1127,6 +1141,25 @@ async function setupMemoryPlugin(context: PluginContext): Promise<() => Promise<
     if (commandRegistration !== undefined) registrations.push(commandRegistration);
   } catch (error) {
     logMemory(`command: ошибка регистрации команд — пропуск: ${errorText(error)}`);
+  }
+
+  // Гейт прямой записи MEMORY.md (design D3–D7): tool-хук "execute.before" с проверкой
+  // итогового содержимого (логика — createIndexGuardHook, src/index-guard.ts: fail-open,
+  // внутренняя ошибка — logMemory и allow; edit читает диск как есть, без CRLF-правок
+  // хоста — design D8.2). Регистрация не зависит от NATIVE_TOOLS_ENV; GUARD_DISABLED_ENV=1
+  // и старый хост без метода hook — пропуск без сбоя. Registration — в общий
+  // registrations, cleanup диспозит хук вместе с навыками и командами.
+  if (process.env[GUARD_DISABLED_ENV] !== "1" && typeof context.tool.hook === "function") {
+    try {
+      const guardRegistration = await context.tool.hook(
+        "execute.before",
+        createIndexGuardHook(resolveMemoryRoot()),
+      );
+      registrations.push(guardRegistration);
+      logMemory("guard: tool-хук execute.before зарегистрирован");
+    } catch (error) {
+      logMemory(`guard: ошибка регистрации execute.before — пропуск: ${errorText(error)}`);
+    }
   }
 
   // Основные регистрации (тулы по гейту D5 + context-хук) — после навыков/команд:

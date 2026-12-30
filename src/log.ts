@@ -38,6 +38,11 @@ export function flushLog(): Promise<void> {
   return queue;
 }
 
+/** «error.message» для Error, строковое представление для остальных (плагин и гейт индекса). */
+export function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 async function appendLog(message: string): Promise<void> {
   const root = resolveMemoryRoot();
   const file = `${root}/plugin.log`;

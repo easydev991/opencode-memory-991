@@ -1,18 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseFrontmatter } from "./frontmatter";
 import { flushLog } from "./log";
-import { resolveMemoryRoot } from "./paths";
+import { resolveMemoryRoot, resolveProjectMemoryDir } from "./paths";
 import pluginDefault, {
+  type CommandDefinition,
+  GUARD_DISABLED_ENV,
   type MemorySkill,
   type MemoryTool,
   NATIVE_TOOLS_ENV,
   type PluginContext,
   registerMemorySkill,
+  type ToolEditor,
 } from "./plugin";
 
 // Контракт-тест (tasks 5.1): плагин регистрирует ровно memory_save + memory_list,
@@ -400,6 +403,195 @@ describe("plugin: контракт guard'а по локации", () => {
     } finally {
       await cleanupA();
       if (cleanupB) await cleanupB();
+    }
+  });
+});
+
+// Контракт регистрации гейта индекса (tasks 1.2, design Decisions 5–8): setup вешает
+// tool-хук "execute.before" через опциональный метод hook tool-домена — старый хост без
+// метода деградирует без сбоя; GUARD_DISABLED_ENV=1 снимает только регистрацию хука;
+// Registration хука кладётся в общий cleanup-список. Логика гейта fail-open (Decision 5):
+// внутренняя ошибка — resolve (allow) с записью в plugin.log. Хук не зависит от
+// NATIVE_TOOLS_ENV (тот гейт выключает только регистрацию memory_save/memory_list).
+// Валидность самой логики гейта — src/index-guard.test.ts, здесь только контракт setup.
+
+type GuardHookHandler = (event: { tool: string; input: unknown }) => Promise<void>;
+
+interface GuardHarness {
+  context: PluginContext;
+  added: MemoryTool[];
+  toolHooks: Map<string, GuardHookHandler>;
+  disposed: { hook: boolean; skill: boolean; command: boolean };
+  skills: MemorySkill[];
+  commands: CommandDefinition[];
+  memoryDir: string;
+}
+
+function createGuardHarness(withHook = true): GuardHarness {
+  uniqueCounter += 1;
+  const canonical = `plugin-contract-guard-project-${uniqueCounter}`;
+  const added: MemoryTool[] = [];
+  const toolHooks = new Map<string, GuardHookHandler>();
+  const skills: MemorySkill[] = [];
+  const commands: CommandDefinition[] = [];
+  const disposed = { hook: false, skill: false, command: false };
+  // Без аннотации типа: лишнее поле hook структурно допустимо у переменной — у литерала
+  // в PluginContext сработал бы excess property check, пока у ToolDomain нет hook?.
+  const tool = {
+    transform: async (apply: (editor: ToolEditor) => void) => {
+      apply({ add: (item) => added.push(item) });
+      return { dispose: async () => {} };
+    },
+    ...(withHook
+      ? {
+          hook: async (name: "execute.before", handler: GuardHookHandler) => {
+            toolHooks.set(name, handler);
+            return {
+              dispose: async () => {
+                disposed.hook = true;
+              },
+            };
+          },
+        }
+      : {}),
+  };
+  const context: PluginContext = {
+    location: { project: { canonical } },
+    tool,
+    session: {
+      hook: async () => ({ dispose: async () => {} }),
+      get: async ({ sessionID }) => ({ id: sessionID }),
+    },
+    event: { subscribe: () => emptyEventFeed() },
+    skill: {
+      transform: async (apply) => {
+        apply({ add: (entry) => skills.push(entry) });
+        return {
+          dispose: async () => {
+            disposed.skill = true;
+          },
+        };
+      },
+    },
+    command: {
+      transform: async (apply) => {
+        apply({ add: (entry) => commands.push(entry) });
+        return {
+          dispose: async () => {
+            disposed.command = true;
+          },
+        };
+      },
+    },
+  };
+  return {
+    context,
+    added,
+    toolHooks,
+    disposed,
+    skills,
+    commands,
+    memoryDir: resolveProjectMemoryDir(canonical),
+  };
+}
+
+/** Флаг GUARD_DISABLED_ENV ставится/снимается строго вокруг setup (образец — setupWithNativeTools). */
+async function setupWithGuardEnv(
+  harness: GuardHarness,
+  disabled = false,
+): Promise<() => Promise<void>> {
+  const previous = process.env[GUARD_DISABLED_ENV];
+  if (disabled) process.env[GUARD_DISABLED_ENV] = "1";
+  else delete process.env[GUARD_DISABLED_ENV];
+  try {
+    return await pluginDefault.setup(harness.context);
+  } finally {
+    if (previous === undefined) delete process.env[GUARD_DISABLED_ENV];
+    else process.env[GUARD_DISABLED_ENV] = previous;
+  }
+}
+
+describe("plugin: контракт регистрации гейта индекса", () => {
+  test("tool-домен без метода hook: setup не падает (деградация)", async () => {
+    const harness = createGuardHarness(false);
+    const cleanup = await setupWithGuardEnv(harness);
+    try {
+      expect(harness.toolHooks.size).toBe(0);
+      // Деградация только хука: остальные регистрации setup завершает.
+      expect(harness.skills.map((entry) => entry.name).sort()).toEqual([
+        "check-memory-health",
+        "memory-inventory",
+      ]);
+      expect(harness.commands.map((command) => command.name).sort()).toEqual([
+        "check-memory-health",
+        "memory-inventory",
+      ]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("hook регистрирует ровно один execute.before с функцией-обработчиком", async () => {
+    const harness = createGuardHarness();
+    const cleanup = await setupWithGuardEnv(harness);
+    try {
+      expect(harness.toolHooks.size).toBe(1);
+      expect(harness.toolHooks.get("execute.before")).toBeFunction();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("GUARD_DISABLED_ENV=1: хук не регистрируется, остальное не затронуто", async () => {
+    const harness = createGuardHarness();
+    const cleanup = await setupWithGuardEnv(harness, true);
+    try {
+      expect(harness.toolHooks.size).toBe(0);
+      expect(harness.skills.length).toBe(2);
+      expect(harness.commands.length).toBe(2);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("Registration хука диспозится в cleanup вместе с навыками и командами", async () => {
+    const harness = createGuardHarness();
+    const cleanup = await setupWithGuardEnv(harness);
+    try {
+      expect(harness.toolHooks.size).toBe(1);
+    } finally {
+      await cleanup();
+    }
+    expect(harness.disposed.hook).toBe(true);
+    expect(harness.disposed.skill).toBe(true);
+    expect(harness.disposed.command).toBe(true);
+  });
+
+  test("fail-open: внутренняя ошибка — handler резолвится, ошибка в plugin.log", async () => {
+    const harness = createGuardHarness();
+    // memoryDir заменён обычным файлом: канонизация цели внутри memoryDir бросает
+    // (ENOTDIR). По порядку применения гейта (design Decision 3) канонизация — до разбора
+    // полей записи, так что первая ошибка уходит в общий catch c errorText с полным путём.
+    await mkdir(dirname(harness.memoryDir), { recursive: true });
+    await writeFile(harness.memoryDir, "не каталог", "utf8");
+    const cleanup = await setupWithGuardEnv(harness);
+    try {
+      const handler = harness.toolHooks.get("execute.before");
+      if (!handler) throw new Error("execute.before не зарегистрирован");
+      // Битая write-запись (без content) по цели внутри memoryDir: await ниже — проверка
+      // на resolve (allow); reject (deny) здесь означал бы нарушение fail-open.
+      await handler({
+        tool: "write",
+        input: { path: join(harness.memoryDir, "MEMORY.md") },
+      });
+      const log = await readPluginLog();
+      // Полный путь цели есть только в записи об ошибке: setup-строка логирует dir без
+      // имени индекса, прочие logMemory полных путей не пишут (лог копится между файлами —
+      // проверяем уникальную подстроку с именем временного каталога).
+      expect(log).toContain(join(harness.memoryDir, "MEMORY.md"));
+    } finally {
+      await cleanup();
+      await rm(harness.memoryDir, { force: true });
     }
   });
 });
