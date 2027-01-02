@@ -775,8 +775,8 @@ function createSessionState(): SessionState {
 }
 
 // ============================================================
-// Секция правил (текст — из zcode memory.ts с заменами design Decision 2;
-// финальный абзац — плагин-специфичное объявление навыков, design D1)
+// Секция правил (design Decision 2; финальный абзац —
+// плагин-специфичное объявление навыков, design D1)
 // ============================================================
 
 export function buildRulesSection(memoryDir: string): string {

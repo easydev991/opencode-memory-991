@@ -11,7 +11,7 @@ const redactCredentials = (text: string): string =>
   redactCredentialsRaw(text).replace(/\[REDACTED:[0-9a-f]{8}\]/g, "[REDACTED]");
 
 describe("редакция паролей и PIN", () => {
-  test("PIN с CJK- и ASCII-разделителями (варианты owm)", () => {
+  test("PIN с CJK- и ASCII-разделителями", () => {
     expect(redactCredentials("Admin PIN 是 456123")).toBe("Admin PIN 是 [REDACTED]");
     expect(redactCredentials("Admin PIN = 456123")).toBe("Admin PIN = [REDACTED]");
     expect(redactCredentials("Admin PIN 456123")).toBe("Admin PIN [REDACTED]");
@@ -27,7 +27,7 @@ describe("редакция паролей и PIN", () => {
 });
 
 describe("пара username+password", () => {
-  test("CJK-пара с полноширинными разделителями (вариант owm)", () => {
+  test("CJK-пара с полноширинными разделителями", () => {
     expect(redactCredentials("測試用戶名：shihlab，密碼：sushi")).toBe(
       "測試用戶名：[REDACTED]，密碼：[REDACTED]",
     );
@@ -39,32 +39,32 @@ describe("пара username+password", () => {
     );
   });
 
-  test("одиночный пароль обрезается по CJK-пунктуации (вариант owm)", () => {
+  test("одиночный пароль обрезается по CJK-пунктуации", () => {
     expect(redactCredentials("密碼：sushi，用於測試")).toBe("密碼：[REDACTED]，用於測試");
   });
 });
 
 describe("Bearer-токены", () => {
-  test("голый токен и токен в заголовке Authorization (варианты owm)", () => {
+  test("голый токен и токен в заголовке Authorization", () => {
     expect(redactCredentials("Bearer sk-test-123")).toBe("Bearer [REDACTED]");
     expect(redactCredentials("Authorization: Bearer sk-test-123")).toBe(
       "Authorization: Bearer [REDACTED]",
     );
   });
 
-  test("токен в кавычках внутри команды (вариант owm)", () => {
+  test("токен в кавычках внутри команды", () => {
     expect(redactCredentials("curl -H 'Authorization: Bearer ghp_secret123'")).toBe(
       "curl -H 'Authorization: Bearer [REDACTED]'",
     );
   });
 
-  test("метка «Bearer Token:» не обходит редакцию — значение убирает sensitive-правило (owm)", () => {
+  test("метка «Bearer Token:» не обходит редакцию — значение убирает sensitive-правило", () => {
     expect(redactCredentials("Bearer Token: eyJhbGciOiJIUzI1...")).toBe("Bearer Token: [REDACTED]");
   });
 });
 
 describe("api_key/token/secret/credential/auth/private_key", () => {
-  test("ASCII-лейблы и разделители (варианты owm)", () => {
+  test("ASCII-лейблы и разделители", () => {
     expect(redactCredentials("API_KEY: sk-123456789")).toBe("API_KEY: [REDACTED]");
     expect(redactCredentials("api key: sk-test-spaced")).toBe("api key: [REDACTED]");
     expect(redactCredentials("token=ghp_abc123")).toBe("token=[REDACTED]");
@@ -74,13 +74,13 @@ describe("api_key/token/secret/credential/auth/private_key", () => {
     expect(redactCredentials("private_key: -----BEGIN")).toBe("private_key: [REDACTED]");
   });
 
-  test("CJK-разделитель после лейбла (вариант owm)", () => {
+  test("CJK-разделитель после лейбла", () => {
     expect(redactCredentials("credential：abc123")).toBe("credential：[REDACTED]");
   });
 });
 
 describe("нейтральные формулировки не редактируются", () => {
-  test("метка без значения после разделителя остаётся как есть (варианты owm)", () => {
+  test("метка без значения после разделителя остаётся как есть", () => {
     const benign = [
       "token budget is 5200 characters",
       "auth config uses OAuth",
@@ -96,7 +96,7 @@ describe("нейтральные формулировки не редактир�
 });
 
 describe("идемпотентность", () => {
-  test("повторная редакция уже отредактированного текста не меняет его (вариант owm)", () => {
+  test("повторная редакция уже отредактированного текста не меняет его", () => {
     expect(redactCredentials("password: [REDACTED]")).toBe("password: [REDACTED]");
     const once = redactCredentialsRaw("password: hunter2");
     expect(redactCredentialsRaw(once)).toBe(once);

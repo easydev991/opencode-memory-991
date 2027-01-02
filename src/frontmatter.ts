@@ -73,7 +73,7 @@ export function parseFrontmatter(source: string): ParsedFrontmatter {
   return { name, description, type, typeRaw, body: lines.slice(closeIndex + 1).join("\n") };
 }
 
-/** Канонический вид zcode: «---», name, description, вложенный metadata.type, «---», тело. */
+/** Канонический вид: «---», name, description, вложенный metadata.type, «---», тело. */
 export function serializeFrontmatter(fields: FrontmatterFields, body: string): string {
   return [
     "---",

@@ -1,10 +1,4 @@
 /**
- * Перенесено из opencode-working-memory (https://github.com/sdwolf4103/opencode-working-memory),
- * лицензия MIT — Copyright (c) 2026 OpenCode Working Memory Contributors.
- * Синхронизация с апстримом — вручную.
- */
-
-/**
  * Shared redaction utilities for sensitive credential patterns.
  * Used by both workspace memory normalization and extraction rejection logging.
  */
@@ -35,8 +29,8 @@ const BEARER_PREFIX = String.raw`(Bearer\s+)`;
  * Отпечаток отредактированного значения: первые 8 hex-символов sha256 исходного
  * секрета. Разные креды с одним label получают разные маркеры (дедуп в plugin.ts
  * их не схлопывает), одинаковые — одинаковые (точный дубликат по-прежнему дедупится);
- * сам секрет нигде не хранится. Локальный форк от апстрима opencode-working-memory:
- * при ручном синке не затирать.
+ * сам секрет нигде не хранится. Файл синхронизируется с апстримом вручную:
+ * при синке не затирать.
  */
 function fingerprint(secret: string): string {
   const hasher = new Bun.CryptoHasher("sha256");

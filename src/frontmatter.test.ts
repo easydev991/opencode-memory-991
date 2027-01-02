@@ -23,7 +23,7 @@ describe("parseFrontmatter: валидный блок", () => {
     expect(parsed.body).toBe(body);
   });
 
-  test("канонический вид zcode: вложенный metadata.type, тело после закрывающего --- дословно", () => {
+  test("канонический вид: вложенный metadata.type, тело после закрывающего --- дословно", () => {
     const parsed = parseFrontmatter(
       "---\nname: api-keys\ndescription: Где лежат ключи\nmetadata:\n  type: reference\n---\n\nТекст памяти.",
     );

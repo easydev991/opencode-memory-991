@@ -19,7 +19,8 @@
   "type": "module",
   "files": [
     "src",
-    "skills"
+    "skills",
+    "NOTICE"
   ],
   "exports": {
     "./server": "./src/plugin.ts"
@@ -29,11 +30,11 @@
   },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
-    "lint": "biome check .",
+    "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "check": "biome check . && tsc --noEmit && bun test",
+    "check": "bun run lint && tsc --noEmit && bun test",
     "prepublishOnly": "bun run check"
   },
   "devDependencies": {

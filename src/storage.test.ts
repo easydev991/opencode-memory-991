@@ -12,10 +12,10 @@ import {
 } from "../tests/storage-child";
 import { atomicWriteText, LOCK_WAIT_TIMEOUT_MS, withFileLock } from "./storage";
 
-// Тесты трансплантата owm (tasks 3.1-3.2, в пересечении с runtime-использованием плагина):
+// Тесты слоя хранения (tasks 3.1-3.2, в пересечении с runtime-использованием плагина):
 // атомарная запись (tmp+rename), stale-lock recovery, сериализация внутри процесса и между
-// дочерними bun-процессами. JSON-слой owm (readJSON/updateJSON/readJSONWithLock) в плагине
-// не используется и удалён вместе с покрывавшими его characterization-тестами.
+// дочерними bun-процессами. Неиспользуемый JSON-слой readJSON/updateJSON/readJSONWithLock
+// в плагин не переносился и покрывавшие его characterization-тесты удалены.
 
 const storageModule = join(import.meta.dir, "storage.ts");
 

@@ -14,7 +14,7 @@ export const MEMORY_INDEX_FILE_NAME = "MEMORY.md";
 /** Лимит строк собранного индекса; превышение включает бюджетную адмиссию и финальный маркер. */
 export const INDEX_MAX_LINES = 200;
 
-/** Лимит символов собранного индекса (UTF-16 code units, как в zcode index-content.ts). */
+/** Лимит символов собранного индекса (UTF-16 code units). */
 export const INDEX_MAX_CHARS = 25_000;
 
 /** Порог stale-пометки в днях по типу памяти; отсутствие типа (feedback) — никогда не помечается. */

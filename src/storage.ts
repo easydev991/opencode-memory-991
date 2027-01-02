@@ -1,9 +1,3 @@
-/**
- * Перенесено из opencode-working-memory (https://github.com/sdwolf4103/opencode-working-memory),
- * лицензия MIT — Copyright (c) 2026 OpenCode Working Memory Contributors.
- * Синхронизация с апстримом — вручную.
- */
-
 import { randomUUID } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -146,7 +140,7 @@ export async function withFileLock<T>(
 }
 
 export async function atomicWriteText(path: string, text: string): Promise<void> {
-  // Atomic text write primitive (transplanted from owm evidence-log): temporary
+  // Atomic text write primitive: temporary
   // file + rename, temporary file removed if the write or rename fails.
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
